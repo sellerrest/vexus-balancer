@@ -1,0 +1,59 @@
+name: Test and install
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: node/go.mod
+          cache: false
+      - name: Python API tests
+        run: |
+          python -m pip install -r backend/requirements.txt
+          python -m unittest discover -s tests -v
+      - name: Go network and certificate tests with race detector
+        working-directory: node
+        run: |
+          go test -race -v ./...
+          go vet ./...
+      - name: Installer static checks
+        run: |
+          for script in install-panel.sh install-node.sh install/common.sh install/test-common.sh; do bash -n "$script"; done
+          shellcheck install-panel.sh install-node.sh install/common.sh install/test-common.sh
+          bash install/test-common.sh
+      - name: Build release assets
+        run: |
+          npm ci --prefix frontend
+          python scripts/build_release.py --version v0.1.0
+      - name: Install real systemd services from release artifacts
+        run: |
+          sudo env VEXUS_NONINTERACTIVE=1 VEXUS_ASSET_DIR="$PWD/release" VEXUS_PANEL_PORT=18090 bash install-panel.sh
+          sudo env VEXUS_NONINTERACTIVE=1 VEXUS_ASSET_DIR="$PWD/release" VEXUS_NODE_PORT=19443 VEXUS_NODE_IP=127.0.0.1 VEXUS_NODE_EXTRA_IPS='192.0.2.10,2001:db8::10' bash install-node.sh
+          sudo python3 scripts/check_install.py
+      - name: Check idempotent install preserves node credentials and panel data
+        run: |
+          sudo sha256sum /var/lib/vexus-node/api-cert.pem /var/lib/vexus-node/api-key.pem /var/lib/vexus-node/api-token.txt /var/lib/vexus-panel/admin-password.txt > /tmp/credentials-before
+          sudo env VEXUS_NONINTERACTIVE=1 VEXUS_ASSET_DIR="$PWD/release" VEXUS_PANEL_PORT=18091 bash install-panel.sh
+          sudo env VEXUS_NONINTERACTIVE=1 VEXUS_ASSET_DIR="$PWD/release" VEXUS_NODE_PORT=19444 VEXUS_NODE_IP=127.0.0.1 VEXUS_NODE_EXTRA_IPS='192.0.2.10,2001:db8::10' bash install-node.sh
+          sudo sha256sum -c /tmp/credentials-before
+          sudo python3 scripts/check_install.py --panel-port 18091 --node-port 19444
+      - name: Logs on failure
+        if: failure()
+        run: sudo journalctl -u vexus-panel -u vexus-node -n 80 --no-pager

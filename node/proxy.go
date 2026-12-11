@@ -1,0 +1,340 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type helloConn struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (c helloConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
+
+// Discard TLS server alerts; passthrough never sends a server handshake to the client.
+func (c helloConn) Write(p []byte) (int, error) { return len(p), nil }
+func sniffSNI(c net.Conn) (string, []byte, error) {
+	var captured bytes.Buffer
+	name := ""
+	found := false
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	defer c.SetReadDeadline(time.Time{})
+	tap := helloConn{c, io.TeeReader(io.LimitReader(c, 256<<10), &captured)}
+	server := tls.Server(tap, &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		name = hello.ServerName
+		found = true
+		return nil, errors.New("hello captured")
+	}})
+	_ = server.Handshake()
+	if !found {
+		return "", nil, errors.New("invalid or oversized TLS ClientHello")
+	}
+	return name, captured.Bytes(), nil
+}
+
+type countedWriter struct {
+	writer io.Writer
+	add    func(int64)
+}
+
+var streamBuffers = sync.Pool{New: func() any { buffer := make([]byte, 32<<10); return &buffer }}
+
+func copyStream(dst io.Writer, src io.Reader) (int64, error) {
+	buffer := streamBuffers.Get().(*[]byte)
+	defer streamBuffers.Put(buffer)
+	return io.CopyBuffer(dst, src, *buffer)
+}
+
+func (w countedWriter) Write(p []byte) (int, error) {
+	n, err := w.writer.Write(p)
+	w.add(int64(n))
+	return n, err
+}
+
+func (e *Engine) serveTCP(b *binding) {
+	for {
+		c, err := b.tcp.Accept()
+		if err != nil {
+			return
+		}
+		snapshot := e.current.Load()
+		g := snapshot.Groups[b.key]
+		if g == nil {
+			_ = c.Close()
+			continue
+		}
+		go e.proxyTCP(c, snapshot, g)
+	}
+}
+func (e *Engine) proxyTCP(c net.Conn, s *Snapshot, g *Group) {
+	defer c.Close()
+	sni := ""
+	var initial []byte
+	var err error
+	if g.Mode == "l4-sni" {
+		sni, initial, err = sniffSNI(c)
+		if err != nil {
+			e.errors.Add(1)
+			return
+		}
+	}
+	backend, ok := selectRoute(g, sni, nil)
+	if !ok {
+		e.errors.Add(1)
+		return
+	}
+	target, state, err := e.choose(s, backend, clientIP(c.RemoteAddr().String()), "tcp")
+	if err != nil {
+		e.errors.Add(1)
+		return
+	}
+	defer e.release(state)
+	upstream, err := net.DialTimeout("tcp", target.Address, 10*time.Second)
+	if err != nil {
+		e.errors.Add(1)
+		return
+	}
+	defer upstream.Close()
+	if len(initial) > 0 {
+		n, err := upstream.Write(initial)
+		e.in.Add(int64(n))
+		if err != nil {
+			return
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err := copyStream(countedWriter{upstream, func(n int64) { e.in.Add(n) }}, c)
+		if v, ok := upstream.(*net.TCPConn); ok {
+			_ = v.CloseWrite()
+		}
+		if err != nil {
+			_ = upstream.Close()
+			_ = c.Close()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		_, err := copyStream(countedWriter{c, func(n int64) { e.out.Add(n) }}, upstream)
+		if v, ok := c.(*net.TCPConn); ok {
+			_ = v.CloseWrite()
+		}
+		if err != nil {
+			_ = upstream.Close()
+			_ = c.Close()
+		}
+	}()
+	wg.Wait()
+}
+
+type udpSession struct {
+	conn   net.Conn
+	remote *net.UDPAddr
+	state  *targetState
+}
+
+func (e *Engine) serveUDP(b *binding) {
+	buffer := make([]byte, 65535)
+	for {
+		n, remote, err := b.udp.ReadFromUDP(buffer)
+		if err != nil {
+			return
+		}
+		key := remote.String()
+		value, exists := b.sessions.Load(key)
+		if !exists {
+			b.mu.Lock()
+			if !b.accepting.Load() {
+				b.mu.Unlock()
+				continue
+			}
+			s := e.current.Load()
+			g := s.Groups[b.key]
+			if g == nil {
+				b.mu.Unlock()
+				continue
+			}
+			backend, ok := selectRoute(g, "", nil)
+			if !ok {
+				b.mu.Unlock()
+				continue
+			}
+			target, state, err := e.choose(s, backend, remote.IP.String(), "udp")
+			if err != nil {
+				e.errors.Add(1)
+				b.mu.Unlock()
+				continue
+			}
+			conn, err := net.DialTimeout("udp", target.Address, 5*time.Second)
+			if err != nil {
+				e.release(state)
+				e.errors.Add(1)
+				b.mu.Unlock()
+				continue
+			}
+			session := &udpSession{conn, remote, state}
+			b.sessions.Store(key, session)
+			b.count.Add(1)
+			b.mu.Unlock()
+			value = session
+			go func(key string, session *udpSession) {
+				defer func() {
+					_ = session.conn.Close()
+					b.sessions.Delete(key)
+					e.release(session.state)
+					if b.count.Add(-1) == 0 && !b.accepting.Load() {
+						_ = b.udp.Close()
+					}
+				}()
+				response := make([]byte, 65535)
+				for {
+					_ = session.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+					n, err := session.conn.Read(response)
+					if err != nil {
+						return
+					}
+					n, err = b.udp.WriteToUDP(response[:n], session.remote)
+					if err != nil {
+						return
+					}
+					e.out.Add(int64(n))
+				}
+			}(key, session)
+		}
+		session := value.(*udpSession)
+		_ = session.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		written, err := session.conn.Write(buffer[:n])
+		if err != nil {
+			e.errors.Add(1)
+		}
+		e.in.Add(int64(written))
+	}
+}
+
+// Measure at the client socket, including HTTP headers, TLS and upgraded streams.
+type meteredConn struct {
+	net.Conn
+	in, out *atomic.Int64
+}
+
+func (c *meteredConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.in.Add(int64(n))
+	return n, err
+}
+func (c *meteredConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.out.Add(int64(n))
+	return n, err
+}
+
+type contextKey struct{}
+type pinnedRoute struct {
+	snapshot *Snapshot
+	group    *Group
+}
+
+func (e *Engine) serveHTTP(b *binding) {
+	// Pin a snapshot at connection acceptance; keepalive requests and TLS handshake
+	// continue to use that snapshot, while fresh connections see updated rules.
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pinned, ok := r.Context().Value(contextKey{}).(pinnedRoute)
+		if !ok || pinned.group == nil {
+			http.Error(w, "listener removed", 503)
+			return
+		}
+		s, g := pinned.snapshot, pinned.group
+		sni := ""
+		if r.TLS != nil {
+			sni = r.TLS.ServerName
+		}
+		id, ok := selectRoute(g, sni, r)
+		if !ok {
+			http.Error(w, "no matching route", 404)
+			return
+		}
+		target, state, err := e.choose(s, id, clientIP(r.RemoteAddr), "tcp")
+		if err != nil {
+			http.Error(w, err.Error(), 503)
+			return
+		}
+		defer e.release(state)
+		// The trusted node supplies all proxy headers. Never trust a client-supplied XFF.
+		r.Header.Del("X-Forwarded-For")
+		r.Header.Del("Forwarded")
+		r.Header.Del("X-Forwarded-Host")
+		r.Header.Del("X-Forwarded-Proto")
+		scheme := "http"
+		address := target.Address
+		proxy := httputil.ReverseProxy{Transport: e.transport, FlushInterval: -1,
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.Out.URL.Scheme = scheme
+				pr.Out.URL.Host = address
+				pr.Out.Host = pr.In.Host
+				pr.SetXForwarded()
+			},
+			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+				e.errors.Add(1)
+				http.Error(w, "backend unavailable", 502)
+			}}
+		proxy.ServeHTTP(w, r)
+	})
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			pinned, _ := e.pinned.LoadAndDelete(c)
+			return context.WithValue(ctx, contextKey{}, pinned)
+		}}
+	listener := &snapshotTLSListener{Listener: b.tcp, engine: e, key: b.key, encrypted: b.encrypted}
+	_ = server.Serve(listener)
+}
+
+type snapshotTLSListener struct {
+	net.Listener
+	engine    *Engine
+	key       string
+	encrypted bool
+}
+
+func (l *snapshotTLSListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	snapshot := l.engine.current.Load()
+	g := snapshot.Groups[l.key]
+	if g == nil {
+		_ = conn.Close()
+		return nil, net.ErrClosed
+	}
+	if !l.encrypted {
+		conn = &meteredConn{Conn: conn, in: &l.engine.in, out: &l.engine.out}
+		l.engine.pinned.Store(conn, pinnedRoute{snapshot, g})
+		return conn, nil
+	}
+	config := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		for _, entry := range g.certificates {
+			for _, name := range entry.names {
+				if matchesName(name, hello.ServerName) {
+					return &entry.cert, nil
+				}
+			}
+		}
+		return nil, errors.New("no matching TLS certificate for " + strings.ToLower(hello.ServerName))
+	}}
+	tlsConn := tls.Server(&meteredConn{Conn: conn, in: &l.engine.in, out: &l.engine.out}, config)
+	l.engine.pinned.Store(tlsConn, pinnedRoute{snapshot, g})
+	return tlsConn, nil
+}

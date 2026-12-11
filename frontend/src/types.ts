@@ -1,0 +1,103 @@
+export type Target = {
+  id: string;
+  address: string;
+  weight: number;
+  enabled: boolean;
+  load_url: string;
+};
+export type Backend = {
+  id: string;
+  name: string;
+  algorithm: string;
+  hash_ttl: number;
+  targets: Target[];
+};
+export type Route = {
+  sni: string;
+  host: string;
+  path: string;
+  method: string;
+  headers: Record<string, string>;
+  backend_id: string;
+};
+export type Listener = {
+  id: string;
+  name: string;
+  bind: string;
+  mode: string;
+  protocol: string;
+  tls: boolean;
+  cert_location: string;
+  cert_file: string;
+  key_file: string;
+  routes: Route[];
+};
+export type Core = { id: string; name: string; listeners: Listener[] };
+export type TargetStatus = {
+  backend_id: string;
+  target_id: string;
+  address: string;
+  active: number;
+  total: number;
+  healthy: boolean;
+  probed: boolean;
+  ping_ms: number;
+  load: number;
+  load_valid: boolean;
+};
+export type Status = {
+  online?: boolean;
+  checked_at?: number;
+  error?: string;
+  sync_error?: string;
+  revision?: string;
+  desired_revision?: string;
+  latency_ms?: number;
+  uptime?: number;
+  active?: number;
+  total?: number;
+  bytes_in?: number;
+  bytes_out?: number;
+  errors?: number;
+  listeners?: number;
+  memory?: number;
+  targets?: Record<string, TargetStatus>;
+};
+export type Node = {
+  id: string;
+  name: string;
+  address: string;
+  port: number;
+  api_key: string;
+  certificate: string;
+  core_id: string;
+  interval: number;
+  timeout: number;
+  enabled: boolean;
+  status?: Status;
+};
+export type State = {
+  nodes: Node[];
+  cores: Core[];
+  backends: Backend[];
+  system: {
+    cpu: number;
+    cores: number;
+    ram_used: number;
+    ram_total: number;
+    disk_used: number;
+    disk_total: number;
+    uptime: number;
+  };
+  events: { id: number; ts: number; text: string; level: string }[];
+};
+export type Sample = {
+  ts: number;
+  node_id: string;
+  online: boolean;
+  bytes_in?: number;
+  bytes_out?: number;
+  active?: number;
+  total?: number;
+  latency_ms?: number;
+};
