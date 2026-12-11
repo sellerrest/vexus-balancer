@@ -178,7 +178,7 @@ activate() {
 }
 wait_health() {
     local component="$1" port="$2" attempt
-    for attempt in {1..30}; do
+    for ((attempt=1; attempt<=30; attempt++)); do
         if [[ "$component" == panel ]]; then
             if curl -fsS --max-time 2 "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then return; fi
         else
