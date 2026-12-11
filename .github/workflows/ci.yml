@@ -35,8 +35,8 @@ jobs:
           go vet ./...
       - name: Installer static checks
         run: |
-          for script in install-panel.sh install-node.sh install-panel-cert.sh install/*.sh scripts/test_certbot_import.sh; do bash -n "$script"; done
-          shellcheck install-panel.sh install-node.sh install-panel-cert.sh install/*.sh scripts/test_certbot_import.sh
+          for script in install-panel.sh install-node.sh install-panel-cert.sh repair-node-auth.sh install/*.sh scripts/test_certbot_import.sh; do bash -n "$script"; done
+          shellcheck install-panel.sh install-node.sh install-panel-cert.sh repair-node-auth.sh install/*.sh scripts/test_certbot_import.sh
           bash install/test-common.sh
       - name: Build release assets
         run: |
@@ -49,6 +49,8 @@ jobs:
           sudo env VEXUS_NONINTERACTIVE=1 VEXUS_ASSET_DIR="$PWD/release" VEXUS_PANEL_PORT=18090 bash install-panel.sh
           sudo env VEXUS_NONINTERACTIVE=1 VEXUS_ASSET_DIR="$PWD/release" VEXUS_NODE_PORT=19443 VEXUS_NODE_IP=127.0.0.1 VEXUS_NODE_EXTRA_IPS='192.0.2.10,2001:db8::10' bash install-node.sh
           sudo python3 scripts/check_install.py
+      - name: Repair node authorization without restarting the process
+        run: sudo python3 scripts/check_install.py --test-auth-repair
       - name: Import root-only Certbot files and test TLS termination
         run: |
           sudo bash scripts/test_certbot_import.sh

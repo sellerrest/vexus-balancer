@@ -4,12 +4,15 @@ import http.cookiejar
 import json
 from pathlib import Path
 import ssl
+import subprocess
+import sys
 import urllib.request
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--panel-port', type=int, default=18090)
 parser.add_argument('--node-port', type=int, default=19443)
 parser.add_argument('--test-l7-cert', action='store_true')
+parser.add_argument('--test-auth-repair', action='store_true')
 args = parser.parse_args()
 panel = f'http://127.0.0.1:{args.panel_port}'
 node = f'https://127.0.0.1:{args.node_port}'
@@ -40,6 +43,26 @@ assert any(n['id'] == 'installed' for n in request('/api/state')['nodes'])
 with opener.open(panel, timeout=5) as response:
     assert b'<div id="root">' in response.read()
 print('Installed panel frontend, login, node certificate and panel-to-node HTTPS: OK')
+
+if args.test_auth_repair:
+    token_file = Path('/var/lib/vexus-node/api-token.txt')
+    original = token_file.read_bytes()
+    process_before = subprocess.check_output(['systemctl', 'show', 'vexus-node', '-p', 'MainPID', '--value']).strip()
+    request('/api/nodes/installed', {'name': 'Installed node', 'address': '127.0.0.1', 'port': args.node_port,
+                                   'api_key': 'deliberately-wrong-key-for-ci', 'certificate': certificate, 'enabled': False}, 'PUT')
+    assert not request('/api/nodes/installed/check', {}, 'POST')['online']
+    command = [sys.executable, 'scripts/repair_node_auth.py', '--address', '127.0.0.1', '--port', str(args.node_port),
+               '--panel', panel, '--node-id', 'installed', '--password-file', '/var/lib/vexus-panel/admin-password.txt', '--repair']
+    subprocess.run(command, check=True)
+    assert request('/api/nodes/installed/check', {}, 'POST')['online']
+    # Emulate editing the token file while a node still accepts its startup token.
+    token_file.write_text('a-different-key-written-after-startup\n')
+    subprocess.run(command, check=True)
+    assert token_file.read_bytes().strip() == original.strip()
+    process_after = subprocess.check_output(['systemctl', 'show', 'vexus-node', '-p', 'MainPID', '--value']).strip()
+    assert process_before == process_after, 'Repair must not restart the live node'
+    assert request('/api/nodes/installed/check', {}, 'POST')['online']
+    print('Wrong panel key and changed on-disk key repaired; node PID unchanged: OK')
 
 if args.test_l7_cert:
     exported = Path('/etc/vexus-panel/tls/vexus-certbot-ci/current')
