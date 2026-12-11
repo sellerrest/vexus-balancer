@@ -142,6 +142,8 @@ class Listener(BaseModel):
 
     @model_validator(mode='after')
     def valid(self):
+        self.cert_file = self.cert_file.strip()
+        self.key_file = self.key_file.strip()
         Target(address=self.bind)
         if self.mode not in ['l4-port', 'l4-sni', 'l7-http'] or self.protocol not in ['tcp', 'udp']:
             raise ValueError('Неизвестный режим или протокол')
@@ -194,6 +196,9 @@ def compile_config(node):
     listeners = []
     for raw in core['listeners']:
         item = dict(raw)
+        # Also normalize configurations saved before input normalization existed.
+        item['cert_file'] = item['cert_file'].strip()
+        item['key_file'] = item['key_file'].strip()
         if item['tls'] and item['cert_location'] == 'panel':
             try:
                 cert_data = Path(item['cert_file']).read_text()

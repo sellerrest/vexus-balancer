@@ -5,7 +5,7 @@ import unittest
 
 TEST_DATA = tempfile.TemporaryDirectory()
 os.environ['VEXUS_DATA_DIR'] = TEST_DATA.name
-from backend.main import app, DATA, DB, DB_LOCK, Node
+from backend.main import app, DATA, DB, DB_LOCK, Node, Listener, compile_config, put
 from fastapi.testclient import TestClient
 
 
@@ -60,6 +60,24 @@ class PanelTests(unittest.TestCase):
         b = {'name': 'bad', 'targets': [{'address': '127.0.0.1:8080', 'weight': 0}]}
         self.assertEqual(self.client.put('/api/backends/bad', json=b).status_code, 422)
         self.assertEqual(len(self.client.get('/api/state').json()['nodes']), 0)
+
+    def test_certificate_paths_are_trimmed_when_saved(self):
+        listener = Listener(name='TLS', mode='l7-http', tls=True, cert_location='panel',
+                            cert_file=' /etc/tls/fullchain.pem ', key_file=' /etc/tls/privkey.pem\n',
+                            routes=[{'backend_id': 'pool'}])
+        self.assertEqual(listener.cert_file, '/etc/tls/fullchain.pem')
+        self.assertEqual(listener.key_file, '/etc/tls/privkey.pem')
+
+    def test_legacy_node_certificate_paths_are_trimmed_on_compile(self):
+        listener = Listener(name='TLS', mode='l7-http', tls=True,
+                            cert_file='/etc/tls/fullchain.pem', key_file='/etc/tls/privkey.pem',
+                            routes=[{'backend_id': 'pool'}]).model_dump()
+        listener['cert_file'] += ' '
+        listener['key_file'] += '\n'
+        put('cores', {'id': 'legacy', 'name': 'legacy', 'listeners': [listener]})
+        config = compile_config({'core_id': 'legacy'})
+        self.assertEqual(config['listeners'][0]['cert_file'], '/etc/tls/fullchain.pem')
+        self.assertEqual(config['listeners'][0]['key_file'], '/etc/tls/privkey.pem')
 
 
 if __name__ == '__main__':
