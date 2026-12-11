@@ -904,7 +904,23 @@ function CoreEditor({
   onSaved: () => void;
   notify: (s: string, error?: boolean) => void;
 }) {
-  const [c, setC] = useState<Core>(structuredClone(initial));
+  const [c, setC] = useState<Core>(() => ({
+    ...structuredClone(initial),
+    listeners: initial.listeners.map((l) => ({
+      ...structuredClone(l),
+      alpn: l.alpn || ["http/1.1"],
+      routes: l.routes.map((r) => ({
+        sni: r.sni,
+        path: r.path,
+        headers: { ...r.headers },
+        backend_id: r.backend_id,
+        scheme: r.scheme || "http",
+        alpn: r.alpn || "auto",
+        tls_verify: r.tls_verify ?? true,
+        tls_server_name: r.tls_server_name || "",
+      })),
+    })),
+  }));
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState(0);
   const l = c.listeners[selected];
@@ -917,11 +933,13 @@ function CoreEditor({
     }));
   const route = (): Route => ({
     sni: "",
-    host: "",
     path: "",
-    method: "",
     headers: {},
     backend_id: backends[0]?.id || "",
+    scheme: "http",
+    alpn: "auto",
+    tls_verify: true,
+    tls_server_name: "",
   });
   const add = () => {
     setSelected(c.listeners.length);
@@ -936,6 +954,7 @@ function CoreEditor({
           mode: "l4-port",
           protocol: "tcp",
           tls: false,
+          alpn: ["http/1.1"],
           cert_location: "node",
           cert_file: "",
           key_file: "",
@@ -1090,10 +1109,12 @@ function CoreEditor({
                               ]
                             : l.routes.map((r) => ({
                                 ...r,
-                                host: "",
                                 path: "",
-                                method: "",
                                 headers: {},
+                                scheme: "http",
+                                alpn: "auto",
+                                tls_verify: true,
+                                tls_server_name: "",
                               })),
                       });
                     }}
@@ -1124,6 +1145,34 @@ function CoreEditor({
                   />
                   {l.tls && (
                     <>
+                      <Field
+                        label="ALPN клиента"
+                        hint="Для WebSocket включите h1. При выборе обоих HTTP/2 имеет приоритет."
+                      >
+                        <select
+                          value={
+                            l.alpn.length === 2
+                              ? "both"
+                              : l.alpn[0] === "h2"
+                                ? "h2"
+                                : "h1"
+                          }
+                          onChange={(e) =>
+                            setListener({
+                              alpn:
+                                e.target.value === "both"
+                                  ? ["h2", "http/1.1"]
+                                  : e.target.value === "h2"
+                                    ? ["h2"]
+                                    : ["http/1.1"],
+                            })
+                          }
+                        >
+                          <option value="h1">h1 · HTTP/1.1</option>
+                          <option value="h2">h2 · HTTP/2</option>
+                          <option value="both">h2 + h1</option>
+                        </select>
+                      </Field>
                       <div className="segmented">
                         <button
                           type="button"
@@ -1266,15 +1315,6 @@ function CoreEditor({
                     </Field>
                     {l.mode === "l7-http" && (
                       <>
-                        <Field label="Host">
-                          <input
-                            value={r.host}
-                            onChange={(e) =>
-                              setRoute(i, { host: e.target.value })
-                            }
-                            placeholder="api.example.com"
-                          />
-                        </Field>
                         <Field label="Префикс пути">
                           <input
                             value={r.path}
@@ -1284,32 +1324,62 @@ function CoreEditor({
                             placeholder="/api/"
                           />
                         </Field>
-                        <Field label="HTTP-метод">
+                        <Field label="Протокол backend">
                           <select
-                            value={r.method}
+                            value={r.scheme}
                             onChange={(e) =>
-                              setRoute(i, { method: e.target.value })
+                              setRoute(i, {
+                                scheme: e.target.value as Route["scheme"],
+                              })
                             }
                           >
-                            {[
-                              "",
-                              "GET",
-                              "POST",
-                              "PUT",
-                              "PATCH",
-                              "DELETE",
-                              "HEAD",
-                              "OPTIONS",
-                            ].map((m) => (
-                              <option key={m} value={m}>
-                                {m || "Любой метод"}
-                              </option>
-                            ))}
+                            <option value="http">HTTP</option>
+                            <option value="https">HTTPS</option>
                           </select>
                         </Field>
+                        <Field
+                          label="ALPN backend"
+                          hint="WebSocket автоматически использует h1. HTTP + h2 означает h2c."
+                        >
+                          <select
+                            value={r.alpn}
+                            onChange={(e) =>
+                              setRoute(i, {
+                                alpn: e.target.value as Route["alpn"],
+                              })
+                            }
+                          >
+                            <option value="auto">Авто</option>
+                            <option value="h1">h1 · HTTP/1.1</option>
+                            <option value="h2">h2 · HTTP/2</option>
+                          </select>
+                        </Field>
+                        {r.scheme === "https" && (
+                          <Field
+                            label="TLS SNI backend"
+                            hint="Необязательно. По умолчанию — имя или IP исходящего сервера."
+                          >
+                            <input
+                              value={r.tls_server_name}
+                              onChange={(e) =>
+                                setRoute(i, { tls_server_name: e.target.value })
+                              }
+                              placeholder="origin.example.com"
+                            />
+                          </Field>
+                        )}
                       </>
                     )}
                   </div>
+                  {l.mode === "l7-http" && r.scheme === "https" && (
+                    <div className="route-tls-verify">
+                      <Toggle
+                        value={r.tls_verify}
+                        onChange={(value) => setRoute(i, { tls_verify: value })}
+                        label="Проверять сертификат backend"
+                      />
+                    </div>
+                  )}
                   {l.mode === "l7-http" && (
                     <HeaderConditions
                       key={`${l.id}-${i}`}
@@ -1517,7 +1587,7 @@ function App() {
           </div>
         </form>
         <span className="login-footer">
-          Vexus Balancer · Control plane v0.1.0
+          Vexus Balancer · Control plane v0.1.2
         </span>
       </div>
     );
@@ -2375,7 +2445,7 @@ function App() {
             <footer className="page-footer">
               <span>
                 <Waves size={13} /> Vexus Balancer{" "}
-                <span className="muted">v0.1.0</span>
+                <span className="muted">v0.1.2</span>
               </span>
               <span>
                 <span className="status-dot" /> Панель подключена{" "}

@@ -247,6 +247,75 @@ type pinnedRoute struct {
 	group    *Group
 }
 
+type transportKey struct {
+	scheme, alpn, serverName string
+	insecure                 bool
+}
+
+func isWebSocket(r *http.Request) bool {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return false
+	}
+	for _, token := range strings.Split(r.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+			return true
+		}
+	}
+	return false
+}
+func (e *Engine) upstreamTransport(route Route, websocket bool) *http.Transport {
+	scheme, alpn := route.Scheme, route.ALPN
+	if scheme == "" {
+		scheme = "http"
+	}
+	if alpn == "" {
+		alpn = "auto"
+	}
+	if websocket {
+		alpn = "h1"
+	}
+	if scheme == "http" && alpn != "h2" {
+		return e.transport
+	}
+	key := transportKey{scheme: scheme, alpn: alpn}
+	if scheme == "https" {
+		key.serverName = route.TLSServerName
+		key.insecure = route.TLSVerify != nil && !*route.TLSVerify
+	}
+	if value, ok := e.transports.Load(key); ok {
+		return value.(*http.Transport)
+	}
+	transport := e.transport.Clone()
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(alpn != "h2")
+	protocols.SetHTTP2(scheme == "https" && alpn != "h1")
+	protocols.SetUnencryptedHTTP2(scheme == "http" && alpn == "h2")
+	transport.Protocols = protocols
+	transport.ForceAttemptHTTP2 = alpn != "h1"
+	if scheme == "https" {
+		// This flag applies only to this explicitly configured upstream route.
+		// Management API certificate verification is independent and always enabled.
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: key.serverName, InsecureSkipVerify: key.insecure}
+		if alpn == "h2" {
+			transport.TLSClientConfig.VerifyConnection = func(state tls.ConnectionState) error {
+				if state.NegotiatedProtocol != "h2" {
+					return errors.New("backend did not negotiate h2")
+				}
+				return nil
+			}
+		}
+	}
+	actual, loaded := e.transports.LoadOrStore(key, transport)
+	if loaded {
+		transport.CloseIdleConnections()
+	}
+	return actual.(*http.Transport)
+}
+func (e *Engine) closeIdleTransports() {
+	e.transport.CloseIdleConnections()
+	e.transports.Range(func(_, value any) bool { value.(*http.Transport).CloseIdleConnections(); return true })
+}
+
 func (e *Engine) serveHTTP(b *binding) {
 	// Pin a snapshot at connection acceptance; keepalive requests and TLS handshake
 	// continue to use that snapshot, while fresh connections see updated rules.
@@ -261,12 +330,12 @@ func (e *Engine) serveHTTP(b *binding) {
 		if r.TLS != nil {
 			sni = r.TLS.ServerName
 		}
-		id, ok := selectRoute(g, sni, r)
+		route, ok := matchRoute(g, sni, r)
 		if !ok {
 			http.Error(w, "no matching route", 404)
 			return
 		}
-		target, state, err := e.choose(s, id, clientIP(r.RemoteAddr), "tcp")
+		target, state, err := e.choose(s, route.BackendID, clientIP(r.RemoteAddr), "tcp")
 		if err != nil {
 			http.Error(w, err.Error(), 503)
 			return
@@ -277,9 +346,12 @@ func (e *Engine) serveHTTP(b *binding) {
 		r.Header.Del("Forwarded")
 		r.Header.Del("X-Forwarded-Host")
 		r.Header.Del("X-Forwarded-Proto")
-		scheme := "http"
+		scheme := route.Scheme
+		if scheme == "" {
+			scheme = "http"
+		}
 		address := target.Address
-		proxy := httputil.ReverseProxy{Transport: e.transport, FlushInterval: -1,
+		proxy := httputil.ReverseProxy{Transport: e.upstreamTransport(route, isWebSocket(r)), FlushInterval: -1,
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.Out.URL.Scheme = scheme
 				pr.Out.URL.Host = address
@@ -293,10 +365,14 @@ func (e *Engine) serveHTTP(b *binding) {
 		proxy.ServeHTTP(w, r)
 	})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"h2", "http/1.1"}},
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			pinned, _ := e.pinned.LoadAndDelete(c)
 			return context.WithValue(ctx, contextKey{}, pinned)
 		}}
+	server.Protocols = new(http.Protocols)
+	server.Protocols.SetHTTP1(true)
+	server.Protocols.SetHTTP2(true)
 	listener := &snapshotTLSListener{Listener: b.tcp, engine: e, key: b.key, encrypted: b.encrypted}
 	_ = server.Serve(listener)
 }
@@ -324,11 +400,11 @@ func (l *snapshotTLSListener) Accept() (net.Conn, error) {
 		l.engine.pinned.Store(conn, pinnedRoute{snapshot, g})
 		return conn, nil
 	}
-	config := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}, GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	config := &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		for _, entry := range g.certificates {
 			for _, name := range entry.names {
 				if matchesName(name, hello.ServerName) {
-					return &entry.cert, nil
+					return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{entry.cert}, NextProtos: entry.alpn}, nil
 				}
 			}
 		}

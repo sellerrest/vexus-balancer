@@ -1,4 +1,7 @@
 @import "tailwindcss";
+.route-tls-verify {
+  margin-top: 16px;
+}
 @theme {
   --font-sans: "Segoe UI", Inter, -apple-system, BlinkMacSystemFont, sans-serif;
 }

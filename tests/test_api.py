@@ -5,7 +5,7 @@ import unittest
 
 TEST_DATA = tempfile.TemporaryDirectory()
 os.environ['VEXUS_DATA_DIR'] = TEST_DATA.name
-from backend.main import app, DATA, DB, DB_LOCK, Node, Listener, compile_config, put
+from backend.main import app, DATA, DB, DB_LOCK, Node, Route, Listener, compile_config, put, require_node_features
 from fastapi.testclient import TestClient
 
 
@@ -78,6 +78,43 @@ class PanelTests(unittest.TestCase):
         config = compile_config({'core_id': 'legacy'})
         self.assertEqual(config['listeners'][0]['cert_file'], '/etc/tls/fullchain.pem')
         self.assertEqual(config['listeners'][0]['key_file'], '/etc/tls/privkey.pem')
+
+    def test_upstream_protocols_and_tls_defaults(self):
+        route = Route(backend_id='pool')
+        self.assertEqual(route.scheme, 'http')
+        self.assertTrue(route.tls_verify)
+        for field,value in [('scheme','ftp'),('alpn','h3'),('tls_server_name','https://origin.test:443')]:
+            with self.assertRaises(ValueError):
+                Route(**{'backend_id':'pool',field:value})
+        with self.assertRaises(ValueError):
+            Listener(name='bad',alpn=[],routes=[{'backend_id':'pool'}])
+        with self.assertRaises(ValueError):
+            Listener(name='bad',alpn=['h2','h2'],routes=[{'backend_id':'pool'}])
+        with self.assertRaises(ValueError):
+            Listener(name='bad',routes=[{'backend_id':'pool','scheme':'https'}])
+
+    def test_old_host_and_method_constraints_are_removed(self):
+        raw={'name':'legacy','mode':'l7-http','routes':[{'backend_id':'pool','host':'old.test','method':'DELETE'}]}
+        listener=Listener(**raw)
+        route=listener.model_dump()['routes'][0]
+        self.assertNotIn('host',route)
+        self.assertNotIn('method',route)
+        self.assertEqual(route['scheme'],'http')
+        put('cores',{'id':'legacy','name':'legacy','listeners':[{**listener.model_dump(),'routes':raw['routes']}]})
+        route=compile_config({'core_id':'legacy'})['listeners'][0]['routes'][0]
+        self.assertNotIn('host',route)
+        self.assertNotIn('method',route)
+        self.assertTrue(route['tls_verify'])
+
+    def test_https_is_not_sent_as_plaintext_to_older_nodes(self):
+        config={'listeners':[Listener(name='HTTPS backend',mode='l7-http',routes=[{'backend_id':'pool','scheme':'https'}]).model_dump()]}
+        for version in ['0.1.0','0.1.1','unknown']:
+            with self.assertRaises(ValueError):
+                require_node_features(config,version)
+        for version in ['0.1.2','v0.1.2','0.1.2-dev','0.2.0']:
+            require_node_features(config,version)
+        config['listeners'][0]['routes'][0]['scheme']='http'
+        require_node_features(config,'0.1.0')
 
 
 if __name__ == '__main__':

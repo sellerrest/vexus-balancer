@@ -14,11 +14,13 @@ export type Backend = {
 };
 export type Route = {
   sni: string;
-  host: string;
   path: string;
-  method: string;
   headers: Record<string, string>;
   backend_id: string;
+  scheme: "http" | "https";
+  alpn: "auto" | "h1" | "h2";
+  tls_verify: boolean;
+  tls_server_name: string;
 };
 export type Listener = {
   id: string;
@@ -27,6 +29,7 @@ export type Listener = {
   mode: string;
   protocol: string;
   tls: boolean;
+  alpn: string[];
   cert_location: string;
   cert_file: string;
   key_file: string;

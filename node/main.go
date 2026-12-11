@@ -44,26 +44,29 @@ type Backend struct {
 	Targets   []Target `json:"targets"`
 }
 type Route struct {
-	SNI       string            `json:"sni"`
-	Host      string            `json:"host"`
-	Path      string            `json:"path"`
-	Method    string            `json:"method"`
-	Headers   map[string]string `json:"headers"`
-	BackendID string            `json:"backend_id"`
+	SNI           string            `json:"sni"`
+	Path          string            `json:"path"`
+	Headers       map[string]string `json:"headers"`
+	BackendID     string            `json:"backend_id"`
+	Scheme        string            `json:"scheme"`
+	ALPN          string            `json:"alpn"`
+	TLSVerify     *bool             `json:"tls_verify,omitempty"`
+	TLSServerName string            `json:"tls_server_name"`
 }
 type Listener struct {
-	ID           string  `json:"id"`
-	Name         string  `json:"name"`
-	Bind         string  `json:"bind"`
-	Mode         string  `json:"mode"`
-	Protocol     string  `json:"protocol"`
-	TLS          bool    `json:"tls"`
-	CertLocation string  `json:"cert_location"`
-	CertFile     string  `json:"cert_file"`
-	KeyFile      string  `json:"key_file"`
-	CertPEM      string  `json:"cert_pem,omitempty"`
-	KeyPEM       string  `json:"key_pem,omitempty"`
-	Routes       []Route `json:"routes"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Bind         string   `json:"bind"`
+	Mode         string   `json:"mode"`
+	Protocol     string   `json:"protocol"`
+	TLS          bool     `json:"tls"`
+	ALPN         []string `json:"alpn,omitempty"`
+	CertLocation string   `json:"cert_location"`
+	CertFile     string   `json:"cert_file"`
+	KeyFile      string   `json:"key_file"`
+	CertPEM      string   `json:"cert_pem,omitempty"`
+	KeyPEM       string   `json:"key_pem,omitempty"`
+	Routes       []Route  `json:"routes"`
 }
 type Config struct {
 	Revision  string     `json:"revision"`
@@ -73,6 +76,7 @@ type Config struct {
 type certificateRoute struct {
 	names []string
 	cert  tls.Certificate
+	alpn  []string
 }
 type Group struct {
 	Listener
@@ -105,20 +109,21 @@ type binding struct {
 	count     atomic.Int64
 }
 type Engine struct {
-	current   atomic.Pointer[Snapshot]
-	mu        sync.Mutex
-	bindings  map[string]*binding
-	states    sync.Map
-	counters  sync.Map
-	pinned    sync.Map
-	total     atomic.Int64
-	active    atomic.Int64
-	in        atomic.Int64
-	out       atomic.Int64
-	errors    atomic.Int64
-	started   time.Time
-	path      string
-	transport *http.Transport
+	current    atomic.Pointer[Snapshot]
+	mu         sync.Mutex
+	bindings   map[string]*binding
+	states     sync.Map
+	counters   sync.Map
+	pinned     sync.Map
+	total      atomic.Int64
+	active     atomic.Int64
+	in         atomic.Int64
+	out        atomic.Int64
+	errors     atomic.Int64
+	started    time.Time
+	path       string
+	transport  *http.Transport
+	transports sync.Map
 }
 
 func newEngine(path string) *Engine {
@@ -166,6 +171,37 @@ func validate(c Config) (*Snapshot, error) {
 		s.Backends[b.ID] = b
 	}
 	for _, l := range c.Listeners {
+		if len(l.ALPN) == 0 {
+			l.ALPN = []string{"http/1.1"}
+		}
+		seenALPN := map[string]bool{}
+		for _, p := range l.ALPN {
+			if (p != "http/1.1" && p != "h2") || seenALPN[p] {
+				return nil, errors.New("invalid listener ALPN")
+			}
+			seenALPN[p] = true
+		}
+		l.CertFile = strings.TrimSpace(l.CertFile)
+		l.KeyFile = strings.TrimSpace(l.KeyFile)
+		l.Routes = append([]Route(nil), l.Routes...)
+		for i := range l.Routes {
+			r := &l.Routes[i]
+			if r.Scheme == "" {
+				r.Scheme = "http"
+			}
+			if r.ALPN == "" {
+				r.ALPN = "auto"
+			}
+			if r.Scheme != "http" && r.Scheme != "https" {
+				return nil, errors.New("invalid backend scheme")
+			}
+			if r.ALPN != "auto" && r.ALPN != "h1" && r.ALPN != "h2" {
+				return nil, errors.New("invalid backend ALPN")
+			}
+			if l.Mode != "l7-http" && (r.Scheme != "http" || r.ALPN != "auto" || r.Path != "" || len(r.Headers) > 0 || r.TLSServerName != "" || (r.TLSVerify != nil && !*r.TLSVerify)) {
+				return nil, errors.New("HTTP settings require L7")
+			}
+		}
 		if _, _, err := net.SplitHostPort(l.Bind); err != nil {
 			return nil, err
 		}
@@ -219,7 +255,7 @@ func validate(c Config) (*Snapshot, error) {
 			for _, r := range l.Routes {
 				names = append(names, r.SNI)
 			}
-			g.certificates = append(g.certificates, certificateRoute{names, cert})
+			g.certificates = append(g.certificates, certificateRoute{names, cert, append([]string(nil), l.ALPN...)})
 		}
 	}
 	return s, nil
@@ -327,19 +363,13 @@ func matchesName(pattern, value string) bool {
 	}
 	return pattern == value
 }
-func selectRoute(g *Group, sni string, r *http.Request) (string, bool) {
+func matchRoute(g *Group, sni string, r *http.Request) (Route, bool) {
 	for _, route := range g.Routes {
 		if !matchesName(route.SNI, sni) {
 			continue
 		}
 		if r != nil {
-			if !matchesName(route.Host, clientIP(r.Host)) {
-				continue
-			}
 			if route.Path != "" && !strings.HasPrefix(r.URL.Path, route.Path) {
-				continue
-			}
-			if route.Method != "" && !strings.EqualFold(route.Method, r.Method) {
 				continue
 			}
 			ok := true
@@ -353,9 +383,13 @@ func selectRoute(g *Group, sni string, r *http.Request) (string, bool) {
 				continue
 			}
 		}
-		return route.BackendID, true
+		return route, true
 	}
-	return "", false
+	return Route{}, false
+}
+func selectRoute(g *Group, sni string, r *http.Request) (string, bool) {
+	route, ok := matchRoute(g, sni, r)
+	return route.BackendID, ok
 }
 
 // A reservation is made under a per-pool lock, so concurrent least-con choices
@@ -533,7 +567,7 @@ func (e *Engine) status() map[string]any {
 	}
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
-	return map[string]any{"revision": snapshot.Config.Revision, "uptime": time.Since(e.started).Seconds(), "active": e.active.Load(), "total": e.total.Load(), "bytes_in": e.in.Load(), "bytes_out": e.out.Load(), "errors": e.errors.Load(), "listeners": len(snapshot.Groups), "targets": targets, "memory": memory.Alloc, "goroutines": runtime.NumGoroutine(), "version": "0.1.0"}
+	return map[string]any{"revision": snapshot.Config.Revision, "uptime": time.Since(e.started).Seconds(), "active": e.active.Load(), "total": e.total.Load(), "bytes_in": e.in.Load(), "bytes_out": e.out.Load(), "errors": e.errors.Load(), "listeners": len(snapshot.Groups), "targets": targets, "memory": memory.Alloc, "goroutines": runtime.NumGoroutine(), "version": "0.1.2"}
 }
 
 func bootstrap(dir, ip string, extraIPs ...string) (tls.Certificate, string, string, error) {

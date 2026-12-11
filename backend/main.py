@@ -4,6 +4,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sqlite3
@@ -121,11 +122,30 @@ class Backend(BaseModel):
 
 class Route(BaseModel):
     sni: str = ''
-    host: str = ''
     path: str = ''
-    method: str = ''
     headers: dict[str, str] = Field(default_factory=dict)
     backend_id: str
+    scheme: str = 'http'
+    alpn: str = 'auto'
+    tls_verify: bool = True
+    tls_server_name: str = ''
+
+    @model_validator(mode='after')
+    def valid(self):
+        if self.scheme not in ['http', 'https']:
+            raise ValueError('Протокол backend должен быть HTTP или HTTPS')
+        if self.alpn not in ['auto', 'h1', 'h2']:
+            raise ValueError('ALPN backend: auto, h1 или h2')
+        self.tls_server_name = self.tls_server_name.strip()
+        invalid_name = any(c in self.tls_server_name for c in ['/', '*', ' ', '\n', '\r'])
+        if ':' in self.tls_server_name:
+            try:
+                ipaddress.ip_address(self.tls_server_name)
+            except ValueError:
+                invalid_name = True
+        if invalid_name:
+            raise ValueError('TLS SNI backend должен быть именем сервера без схемы и порта')
+        return self
 
 
 class Listener(BaseModel):
@@ -135,6 +155,7 @@ class Listener(BaseModel):
     mode: str = 'l4-port'
     protocol: str = 'tcp'
     tls: bool = False
+    alpn: list[str] = Field(default_factory=lambda: ['http/1.1'])
     cert_location: str = 'node'
     cert_file: str = ''
     key_file: str = ''
@@ -144,6 +165,9 @@ class Listener(BaseModel):
     def valid(self):
         self.cert_file = self.cert_file.strip()
         self.key_file = self.key_file.strip()
+        if not self.alpn or any(p not in ['http/1.1', 'h2'] for p in self.alpn) or len(set(self.alpn)) != len(self.alpn):
+            raise ValueError('ALPN слушателя: h1 (http/1.1), h2 или оба протокола')
+        self.alpn = [p for p in ['h2', 'http/1.1'] if p in self.alpn]
         Target(address=self.bind)
         if self.mode not in ['l4-port', 'l4-sni', 'l7-http'] or self.protocol not in ['tcp', 'udp']:
             raise ValueError('Неизвестный режим или протокол')
@@ -157,7 +181,7 @@ class Listener(BaseModel):
             raise ValueError('Укажите пути сертификата и приватного ключа')
         if self.mode == 'l4-port' and len(self.routes) != 1:
             raise ValueError('Для L4 Port требуется ровно один backend')
-        if self.mode != 'l7-http' and any(r.host or r.path or r.method or r.headers for r in self.routes):
+        if self.mode != 'l7-http' and any(r.path or r.headers or r.scheme != 'http' or r.alpn != 'auto' or r.tls_server_name or not r.tls_verify for r in self.routes):
             raise ValueError('HTTP-условия доступны только в L7')
         return self
 
@@ -192,7 +216,7 @@ class Node(BaseModel):
 
 
 def compile_config(node):
-    core = find('cores', node['core_id']) if node['core_id'] else {'listeners': []}
+    core = Core(**find('cores', node['core_id'])).model_dump() if node['core_id'] else {'listeners': []}
     listeners = []
     for raw in core['listeners']:
         item = dict(raw)
@@ -216,6 +240,15 @@ def compile_config(node):
     return {'listeners': listeners, 'backends': [b for b in all_objects('backends') if b['id'] in used]}
 
 
+def require_node_features(config, version):
+    required = any(l['mode'] == 'l7-http' and ((l['tls'] and 'h2' in l['alpn']) or
+                   any(r['scheme'] == 'https' or r['alpn'] != 'auto' for r in l['routes'])) for l in config['listeners'])
+    match = re.match(r'^v?(\d+)\.(\d+)\.(\d+)', version)
+    parsed = tuple(map(int, match.groups())) if match else (0, 0, 0)
+    if required and parsed < (0, 1, 2):
+        raise ValueError('Обновите ноду до v0.1.2 или новее: выбран HTTPS backend или ALPN h1/h2')
+
+
 async def sync_node(node, force=False):
     lock = sync_locks.setdefault(node['id'], asyncio.Lock())
     async with lock:
@@ -232,6 +265,7 @@ async def sync_node(node, force=False):
                 status.update(result.json(), online=True)
                 try:
                     config = compile_config(node)
+                    require_node_features(config, status.get('version', '0.0.0'))
                     revision = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
                     status['desired_revision'] = revision
                     if force or status.get('revision') != revision:
@@ -282,7 +316,7 @@ async def lifespan(app):
     LOOP = None
 
 
-app = FastAPI(title='Vexus Balancer', version='0.1.0', lifespan=lifespan)
+app = FastAPI(title='Vexus Balancer', version='0.1.2', lifespan=lifespan)
 
 
 @app.middleware('http')
@@ -341,7 +375,7 @@ def state():
         nodes.append(n)
     disk = psutil.disk_usage(str(ROOT))
     mem = psutil.virtual_memory()
-    return {'nodes': nodes, 'cores': all_objects('cores'), 'backends': all_objects('backends'),
+    return {'nodes': nodes, 'cores': [Core(**c).model_dump() for c in all_objects('cores')], 'backends': all_objects('backends'),
             'system': {'cpu': psutil.cpu_percent(), 'cores': psutil.cpu_count(), 'ram_used': mem.used, 'ram_total': mem.total,
                        'disk_used': disk.used, 'disk_total': disk.total, 'uptime': time.time() - START},
             'events': [dict(id=r[0], ts=r[1], text=r[2], level=r[3]) for r in DB.execute('SELECT * FROM events ORDER BY id DESC LIMIT 30')]}

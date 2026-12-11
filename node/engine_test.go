@@ -31,7 +31,7 @@ func testEngine(t *testing.T) *Engine {
 				b.sessions.Range(func(k, v any) bool { _ = v.(*udpSession).conn.Close(); return true })
 			}
 		}
-		e.transport.CloseIdleConnections()
+		e.closeIdleTransports()
 	})
 	return e
 }
@@ -362,7 +362,7 @@ func TestL7TLSHeadersAndPinnedKeepalive(t *testing.T) {
 	l.CertLocation = "node"
 	l.CertFile = filepath.Join(dir, "api-cert.pem")
 	l.KeyFile = filepath.Join(dir, "api-key.pem")
-	l.Routes = []Route{{SNI: "app.test", Host: "app.test", Path: "/api", Method: "GET", Headers: map[string]string{"Referer": "https://google.com/"}, BackendID: "b"}, {BackendID: "a"}}
+	l.Routes = []Route{{SNI: "app.test", Path: "/api", Headers: map[string]string{"Referer": "https://google.com/"}, BackendID: "b"}, {BackendID: "a"}}
 	config := Config{Backends: []Backend{backend("a", a.Listener.Addr().String()), backend("b", b.Listener.Addr().String())}, Listeners: []Listener{l}}
 	apply(t, e, config)
 	conn, err := tls.Dial("tcp", bind, &tls.Config{ServerName: "app.test", InsecureSkipVerify: true})
