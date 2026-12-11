@@ -125,6 +125,21 @@ ensure_user() {
     fi
     install -d -m 0700 -o "$1" -g "$1" "$2"
 }
+prepare_release_dirs() {
+    local base="/opt/vexus-$1"
+    # Explicitly set every managed parent: creating only releases/ does not
+    # repair a pre-existing 0700 application directory from a restrictive umask.
+    install -d -m 0755 -o root -g root "$base" "$base/releases"
+}
+require_service_access() {
+    local user="$1" executable="$2"
+    if ! runuser -u "$user" -- test -x "$executable"; then
+        log "Сервисный пользователь $user не может выполнить $executable"
+        namei -l "$executable" >&2 || true
+        findmnt --noheadings --output TARGET,OPTIONS --target "$executable" >&2 || true
+        die "Проверьте право прохода (x) по каталогам, ACL и опцию noexec файловой системы. Установщик не меняет права общего /opt и параметры монтирования."
+    fi
+}
 port_available() {
     python3 - "$1" <<'PY'
 import socket,sys

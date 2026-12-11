@@ -51,11 +51,12 @@ VEXUS_NODE_EXTRA_IPS="$(canonical_extras "$VEXUS_NODE_EXTRA_IPS")" || die "Не�
 resolve_version
 verified_asset "vexus-node-linux-$ARCH"
 ensure_user vexus-node /var/lib/vexus-node
-install -d -m 0755 /opt/vexus-node/releases
+prepare_release_dirs node
 install -d -m 0750 -o root -g vexus-node /etc/vexus-node
 release="$(mktemp -d "/opt/vexus-node/releases/$VEXUS_VERSION.XXXXXXXX")"
 chmod 0755 "$release"
 install -m 0755 "$WORK_DIR/vexus-node-linux-$ARCH" "$release/vexus-node"
+require_service_access vexus-node "$release/vexus-node"
 extra_arguments=()
 [[ -z "$VEXUS_NODE_EXTRA_IPS" ]] || extra_arguments=(--extra-ips "$VEXUS_NODE_EXTRA_IPS")
 # This validates every SAN before the current service or its configuration changes.

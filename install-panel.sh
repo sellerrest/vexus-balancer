@@ -26,7 +26,7 @@ verified_asset vexus-panel.tar.gz
 log "Установка Python-окружения"
 apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends python3-venv
 ensure_user vexus-panel /var/lib/vexus-panel
-install -d -m 0755 /opt/vexus-panel/releases
+prepare_release_dirs panel
 install -d -m 0750 -o root -g vexus-panel /etc/vexus-panel
 release="$(mktemp -d "/opt/vexus-panel/releases/$VEXUS_VERSION.XXXXXXXX")"
 chmod 0755 "$release"
@@ -47,6 +47,7 @@ python3 -m venv "$release/venv"
 "$release/venv/bin/python" -m pip install --disable-pip-version-check -r "$release/backend/requirements.txt"
 # Root builds the environment; the unprivileged service needs read/execute access.
 chmod -R a+rX,go-w "$release"
+require_service_access vexus-panel "$release/venv/bin/python"
 # Credentials are created under the service account, not the installer account.
 runuser -u vexus-panel -- env VEXUS_DATA_DIR=/var/lib/vexus-panel PYTHONDONTWRITEBYTECODE=1 \
     "$release/venv/bin/python" -c "import sys; sys.path.insert(0, '$release'); import backend.main"

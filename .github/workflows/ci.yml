@@ -44,6 +44,8 @@ jobs:
           python scripts/build_release.py --version v0.1.0
       - name: Install real systemd services from release artifacts
         run: |
+          # Reproduce restrictive directories left by an earlier install/root umask.
+          sudo install -d -m 0700 /opt/vexus-panel /opt/vexus-node
           sudo env VEXUS_NONINTERACTIVE=1 VEXUS_ASSET_DIR="$PWD/release" VEXUS_PANEL_PORT=18090 bash install-panel.sh
           sudo env VEXUS_NONINTERACTIVE=1 VEXUS_ASSET_DIR="$PWD/release" VEXUS_NODE_PORT=19443 VEXUS_NODE_IP=127.0.0.1 VEXUS_NODE_EXTRA_IPS='192.0.2.10,2001:db8::10' bash install-node.sh
           sudo python3 scripts/check_install.py
