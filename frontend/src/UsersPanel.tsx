@@ -26,7 +26,11 @@ async function request<T = any>(
   if (!r.ok) {
     const e = await r.json();
     throw new Error(
-      typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail),
+      typeof e.detail === "string"
+        ? e.detail
+        : Array.isArray(e.detail)
+          ? e.detail.map((issue: { msg?: string }) => issue.msg || "Некорректное значение").join("; ")
+          : `Ошибка запроса: HTTP ${r.status}`,
     );
   }
   return r.json();
@@ -575,6 +579,9 @@ function PolicyEditor({
         setBusy(true);
         setError("");
         try {
+          if (domains(sni).length > 4096) {
+            throw new Error("Разрешено не более 4096 SNI. Сократите список доменов.");
+          }
           await request(
             `/access/${channel.node.id}/${channel.listener.id}`,
             "PUT",
@@ -649,6 +656,7 @@ function PolicyEditor({
                   Через запятую или с новой строки. Пустой список запрещает SNI.
                   * явно разрешает любые имена.
                 </small>
+                <small aria-live="polite">SNI: {domains(sni).length} / 4096</small>
               </label>
               {channel.listener.mode === "l7-http" && (
                 <label className="domain-check">

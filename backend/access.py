@@ -69,7 +69,7 @@ class HeaderPermission(BaseModel):
 
 
 class ChannelPolicy(BaseModel):
-    allowed_sni: list[str] = Field(default_factory=list, max_length=256)
+    allowed_sni: list[str] = Field(default_factory=list, max_length=4096)
     allow_no_sni: bool = False
     headers: list[HeaderPermission] = Field(default_factory=list, max_length=64)
     require_header: bool = True

@@ -15,6 +15,18 @@ def tearDownModule():
 
 
 class PanelTests(unittest.TestCase):
+    def test_large_sni_allowlist(self):
+        from backend.access import ChannelPolicy, permitted_pattern
+        from pydantic import ValidationError
+        names = [f'sni-{i}.example.com' for i in range(804)]
+        policy = ChannelPolicy(allowed_sni=names)
+        self.assertEqual(policy.allowed_sni, names)
+        self.assertTrue(any(permitted_pattern(names[-1], p) for p in policy.allowed_sni))
+        self.assertFalse(any(permitted_pattern('other.example.com', p) for p in policy.allowed_sni))
+        self.assertEqual(len(ChannelPolicy(allowed_sni=[f'sni-{i}.example.com' for i in range(4096)]).allowed_sni), 4096)
+        with self.assertRaises(ValidationError):
+            ChannelPolicy(allowed_sni=[f'sni-{i}.example.com' for i in range(4097)])
+
     def setUp(self):
         with DB_LOCK:
             DB.execute('DELETE FROM objects')
