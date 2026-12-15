@@ -316,7 +316,8 @@ class TenantTests(unittest.TestCase):
         self.assertEqual([l['id'] for c in state['cores'] for l in c['listeners']],['a'])
         self.assertEqual(state['nodes'][0]['status']['active'],10)
         self.assertNotIn('port',state['nodes'][0]);self.assertNotIn('certificate',state['nodes'][0])
-        for sentinel in ['bob.example','PRIVATE_API_KEY','PRIVATE_CERTIFICATE','PRIVATE_CERT_PATH','PRIVATE_POOL_NAME','secret:password','PRIVATE_KEY']:
+        self.assertNotIn('interval', state['nodes'][0])
+        for sentinel in ['Gateway','Channel B','HTTP channel','bob.example','PRIVATE_API_KEY','PRIVATE_CERTIFICATE','PRIVATE_CERT_PATH','PRIVATE_POOL_NAME','secret:password','PRIVATE_KEY']:
             self.assertNotIn(sentinel,response.text)
         self.assertEqual(len(state['backends']),1)
         self.assertNotEqual(state['backends'][0]['id'],self.b.get('/api/state').json()['backends'][0]['id'])

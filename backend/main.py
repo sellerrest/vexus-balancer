@@ -859,7 +859,8 @@ def tenant_state(principal):
                 pools[identity] = pool
         if not visible:
             continue
-        safe_node = {k: node[k] for k in ['id', 'name', 'address', 'enabled', 'interval'] if k in node}
+        safe_node = {k: node[k] for k in ['id', 'address', 'enabled'] if k in node}
+        safe_node['name'] = 'Выданные каналы'
         safe_node['core_id'] = 'access-' + node_id
         safe_node['status'] = tenant_node_status(node, core, {l['id'] for l in visible})
         result['nodes'].append(safe_node)

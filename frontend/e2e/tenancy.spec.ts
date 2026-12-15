@@ -169,7 +169,10 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
     await expect(
       tenant.getByRole("heading", { name: "Панель управления" }),
     ).toBeVisible();
-    await expect(tenant.locator("nav").getByRole("button")).toHaveCount(3);
+    await expect(tenant.locator("nav").getByRole("button")).toHaveCount(2);
+    await expect(tenant.getByRole("button", { name: "Узлы", exact: true })).toHaveCount(0);
+    await expect(tenant.getByText("Состояние узлов", { exact: false })).toHaveCount(0);
+    await expect(tenant.getByText(node.name, { exact: true })).toHaveCount(0);
     await expect(
       tenant.getByRole("button", { name: "Добавить узел", exact: true }),
     ).toHaveCount(0);
@@ -190,6 +193,7 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
     expect(JSON.stringify(tenantState)).not.toContain("E2E Other Port");
     expect(tenantState.system).toBeNull();
     expect("certificate" in tenantState.nodes[0]).toBe(false);
+    expect(tenantState.nodes[0].name).toBe("Выданные каналы");
     expect((await tenant.request.get("/api/users")).status()).toBe(403);
     expect(
       (

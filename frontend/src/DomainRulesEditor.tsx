@@ -235,7 +235,7 @@ export default function DomainRulesEditor({
             </span>
             <h2 id="domain-editor-title">Домены и цели</h2>
             <p>
-              {channel.node.name} · {channel.listener.bind} ·{" "}
+              {owner ? channel.node.name : channel.listener.name} · {channel.listener.bind} ·{" "}
               {channel.listener.mode.toUpperCase()}
             </p>
           </div>
@@ -252,7 +252,7 @@ export default function DomainRulesEditor({
         <div className="domain-dialog-body">
           <div className="domain-scope">
             <span>
-              Узел «{liveNode.name}». Изменения затрагивают только этот узел.
+              {owner ? `Узел «${liveNode.name}». Изменения затрагивают только этот узел.` : "Изменения затрагивают только выданный вам канал."}
               Порядок правил — сверху вниз.
             </span>
             {owner && (

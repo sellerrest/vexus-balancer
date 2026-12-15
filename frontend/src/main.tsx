@@ -804,6 +804,12 @@ function App() {
       v + (s.cores.find((c) => c.id === n.core_id)?.listeners.length || 0),
     0,
   );
+  const onlineChannels = s.nodes.reduce(
+    (count, n) => count + (n.enabled && n.status?.online
+      ? s.cores.find((c) => c.id === n.core_id)?.listeners.length || 0
+      : 0),
+    0,
+  );
   const assignedCoreIDs = new Set(s.nodes.map((n) => n.core_id));
   const usedPools = new Set(
     s.cores
@@ -823,12 +829,12 @@ function App() {
   const nav = [
     { name: "Главная", icon: LayoutDashboard },
     { name: "Статистика", icon: Activity },
-    { name: "Узлы", icon: Network, count: s.nodes.length },
+    ...(owner ? [{ name: "Узлы", icon: Network, count: s.nodes.length }] : []),
     ...(owner ? [{ name: "Клиенты", icon: UsersRound }] : []),
   ];
   const descriptions: Record<string, string> = {
-    Главная: "Обзор инфраструктуры и состояния балансировки",
-    Статистика: "Соединения и трафик ваших узлов",
+    Главная: owner ? "Обзор инфраструктуры и состояния балансировки" : "Ваши каналы, маршруты и целевые серверы",
+    Статистика: owner ? "Соединения и трафик ваших узлов" : "Соединения и трафик ваших каналов",
     Узлы: owner
       ? "Подключение и мониторинг серверов балансировки"
       : "Узлы с выданными вам каналами",
@@ -872,7 +878,7 @@ function App() {
               <Layers3 size={17} />
             </div>
             <div>
-              <strong>Моя инфраструктура</strong>
+              <strong>{owner ? "Моя инфраструктура" : "Мои каналы"}</strong>
               <small>Рабочее пространство</small>
             </div>
             <ChevronDown size={14} />
@@ -909,7 +915,7 @@ function App() {
               </strong>
             </div>
             <p>
-              {online} из {s.nodes.length} узлов в сети
+              {owner ? `${online} из ${s.nodes.length} узлов в сети` : `${onlineChannels} из ${listeners} каналов доступны`}
             </p>
             <div className="small-track">
               <i
@@ -918,7 +924,7 @@ function App() {
                 }}
               />
             </div>
-            <span>HTTPS · проверка сертификатов</span>
+            <span>{owner ? "HTTPS · проверка сертификатов" : "Доступ только к выданным каналам"}</span>
           </div>
           <div className="sidebar-bottom">
             {owner && (
@@ -1024,22 +1030,22 @@ function App() {
                 <div className="stats-grid">
                   <Metric
                     icon={Network}
-                    label="Узлы в сети"
+                    label={owner ? "Узлы в сети" : "Мои каналы"}
                     value={
                       <>
-                        {online}
+                        {owner ? online : onlineChannels}
                         <span className="value-secondary">
                           {" "}
-                          / {s.nodes.length}
+                          / {owner ? s.nodes.length : listeners}
                         </span>
                       </>
                     }
                     footer={
                       <>
                         <span className="status-dot" />{" "}
-                        {online === s.nodes.length && online
-                          ? "Все узлы доступны"
-                          : `${s.nodes.length - online} не в сети`}
+                        {owner
+                          ? online === s.nodes.length && online ? "Все узлы доступны" : `${s.nodes.length - online} не в сети`
+                          : onlineChannels === listeners && listeners ? "Все каналы доступны" : `${listeners - onlineChannels} каналов недоступны`}
                       </>
                     }
                     accent="green"
@@ -1187,7 +1193,7 @@ function App() {
             )}
             {page === "Главная" && (
               <>
-                <section className="panel">
+                {owner && <section className="panel">
                   <div className="panel-head">
                     <div>
                       <h2>
@@ -1226,7 +1232,7 @@ function App() {
                       }
                     />
                   )}
-                </section>
+                </section>}
                 <div className="bottom-grid">
                   <section className="panel">
                     <div className="panel-head">
@@ -1264,7 +1270,7 @@ function App() {
                       ))}
                       {!s.events.length && (
                         <div className="muted no-events">
-                          Пока нет событий. Здесь появится история работы узлов.
+                          {owner ? "Пока нет событий. Здесь появится история работы узлов." : "Пока нет событий. Здесь появится история ваших изменений."}
                         </div>
                       )}
                     </div>
@@ -1274,18 +1280,18 @@ function App() {
                       <div>
                         <h2>
                           <Layers3 size={17} />
-                          Конфигурация сети
+                          {owner ? "Конфигурация сети" : "Мои маршруты"}
                         </h2>
                         <p>От входящего соединения до сервера</p>
                       </div>
                     </div>
                     <div className="flow">
-                      <div>
+                      {owner && <div>
                         <Network size={21} />
                         <b>{s.nodes.length}</b>
                         <span>узлов</span>
-                      </div>
-                      <ChevronRight size={16} />
+                      </div>}
+                      {owner && <ChevronRight size={16} />}
                       <div>
                         <Cpu size={21} />
                         <b>{listeners}</b>
@@ -1322,9 +1328,9 @@ function App() {
                         <GitBranch size={17} />
                         Активные соединения
                       </h2>
-                      <p>История нагрузки по выбранным узлам</p>
+                      <p>{owner ? "История нагрузки по выбранным узлам" : "История нагрузки ваших каналов"}</p>
                     </div>
-                    <select
+                    {owner && <select
                       aria-label="Фильтр по узлу"
                       value={filterNode}
                       onChange={(e) => setFilterNode(e.target.value)}
@@ -1335,7 +1341,7 @@ function App() {
                           {n.name}
                         </option>
                       ))}
-                    </select>
+                    </select>}
                   </div>
                   <Chart samples={samples} metric="active" />
                 </section>
@@ -1346,14 +1352,14 @@ function App() {
                         <Database size={17} />
                         Целевые серверы
                       </h2>
-                      <p>Проверки TCP connect и локальные счётчики нод</p>
+                      <p>{owner ? "Проверки TCP connect и локальные счётчики нод" : "Доступность целей и счётчики ваших каналов"}</p>
                     </div>
                   </div>
                   <div className="table-wrap">
                     <table>
                       <thead>
                         <tr>
-                          <th>Узел / маршруты</th>
+                          <th>{owner ? "Узел / маршруты" : "Мои маршруты"}</th>
                           <th>Сервер</th>
                           <th>TCP-проверка</th>
                           <th>Задержка</th>
@@ -1367,7 +1373,7 @@ function App() {
                           Object.values(n.status?.targets || {}).map((t) => (
                             <tr key={n.id + t.backend_id + t.target_id}>
                               <td>
-                                <strong>{n.name}</strong>
+                                {owner && <strong>{n.name}</strong>}
                                 <small>
                                   {[
                                     ...new Set(
@@ -1433,7 +1439,7 @@ function App() {
                 </section>
               </>
             )}
-            {page === "Узлы" && (
+            {owner && page === "Узлы" && (
               <>
                 <div className="list-toolbar">
                   <div className="list-tabs">
