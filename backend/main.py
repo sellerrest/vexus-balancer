@@ -73,7 +73,7 @@ def find(kind, identity):
 
 @locked
 def put(kind, obj):
-    DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', (kind, obj['id'], json.dumps(obj)))
+    DB.execute('INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body', (kind, obj['id'], json.dumps(obj)))
     DB.commit()
 
 
@@ -499,8 +499,8 @@ def save_domain_rules(core_id: str, listener_id: str, item: DomainRulesUpdate):
     validate_proxy_usage([current] + [Core(**c) for c in all_objects('cores') if c['id'] != current.id], updates)
     with DB:
         for backend in updates.values():
-            DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', ('backends', backend.id, json.dumps(backend.model_dump())))
-        DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', ('cores', current.id, json.dumps(current.model_dump())))
+            DB.execute('INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body', ('backends', backend.id, json.dumps(backend.model_dump())))
+        DB.execute('INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body', ('cores', current.id, json.dumps(current.model_dump())))
     changed()
     event(f'Обновлены домены и цели слушателя {listener.name}')
     return current
@@ -555,9 +555,9 @@ def save_node_routing(node_id: str, item: NodeRoutingUpdate):
     node['core_id'] = core.id
     with DB:
         for backend in updates.values():
-            DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', ('backends', backend.id, json.dumps(backend.model_dump())))
-        DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', ('cores', core.id, json.dumps(core.model_dump())))
-        DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', ('nodes', node_id, json.dumps(node)))
+            DB.execute('INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body', ('backends', backend.id, json.dumps(backend.model_dump())))
+        DB.execute('INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body', ('cores', core.id, json.dumps(core.model_dump())))
+        DB.execute('INSERT INTO objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body', ('nodes', node_id, json.dumps(node)))
         remaining_ids = {r['backend_id'] for c in all_objects('cores') for l in c['listeners'] for r in l['routes']}
         for identity in previous_ids - remaining_ids:
             DB.execute('DELETE FROM objects WHERE kind=? AND id=?', ('backends', identity))

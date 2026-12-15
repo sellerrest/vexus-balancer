@@ -194,6 +194,7 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(find('nodes','one')['core_id'],saved['core']['id'])
         self.assertEqual(find('nodes','two')['core_id'],'core')
         self.assertEqual(find('nodes','one')['api_key'],'preserved-key-for-test')
+        self.assertEqual([n['id'] for n in self.client.get('/api/state').json()['nodes']],['one','two'])
         self.assertEqual(find('backends','pool')['algorithm'],'round-robin')
         self.assertEqual(find('cores','core'),item['original_core'])
         self.assertEqual(self.client.put('/api/node-routing/one',json=body).status_code,409)
