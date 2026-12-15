@@ -167,6 +167,7 @@ class PanelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             require_node_features(config,'0.1.2')
         require_node_features(config,'0.2.0')
+
         listener = item['original_core']['listeners'][0]
         listener['mode']='l7-http'
         self.assertEqual(self.client.put('/api/cores/core',json=item['original_core']).status_code,422)
@@ -175,6 +176,50 @@ class PanelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             require_node_features(config,'0.1.2')
         require_node_features(config,'0.2.0')
+
+    def test_node_routing_forks_legacy_shared_configuration(self):
+        item = self.domain_fixture()
+        for identity in ['one', 'two']:
+            put('nodes', {'id':identity, 'name':identity, 'core_id':'core', 'enabled':False,
+                          'api_key':'preserved-key-for-test', 'address':'127.0.0.1', 'port':9443})
+        body = {'original_core':item['original_core'], 'original_backends':item['original_backends'],
+                'listeners':item['original_core']['listeners'], 'backends':item['backends']}
+        body['backends'][0]['algorithm'] = 'first-alive'
+        response = self.client.put('/api/node-routing/one',json=body)
+        self.assertEqual(response.status_code,200,response.text)
+        saved = response.json()
+        self.assertNotEqual(saved['core']['id'],'core')
+        self.assertNotEqual(saved['core']['listeners'][0]['routes'][0]['backend_id'],'pool')
+        from backend.main import find
+        self.assertEqual(find('nodes','one')['core_id'],saved['core']['id'])
+        self.assertEqual(find('nodes','two')['core_id'],'core')
+        self.assertEqual(find('nodes','one')['api_key'],'preserved-key-for-test')
+        self.assertEqual(find('backends','pool')['algorithm'],'round-robin')
+        self.assertEqual(find('cores','core'),item['original_core'])
+        self.assertEqual(self.client.put('/api/node-routing/one',json=body).status_code,409)
+
+    def test_node_routing_create_remove_and_invalid_update_are_atomic(self):
+        self.login()
+        put('nodes',{'id':'empty','name':'empty','core_id':'','enabled':False})
+        body={'original_core':None,'original_backends':[],
+              'backends':[{'id':'new-targets','name':'first','targets':[{'id':'a','address':'127.0.0.1:8080'}]}],
+              'listeners':[{'id':'port','name':'port','bind':'0.0.0.0:1060','routes':[{'backend_id':'new-targets'}]}]}
+        response=self.client.put('/api/node-routing/empty',json=body)
+        self.assertEqual(response.status_code,200,response.text)
+        saved=response.json()
+        current={'original_core':saved['core'],'original_backends':saved['backends'],
+                 'backends':saved['backends'],'listeners':[dict(l) for l in saved['core']['listeners']]}
+        import copy
+        invalid=copy.deepcopy(current)
+        invalid['listeners'].append({**invalid['listeners'][0],'id':'duplicate-bind'})
+        self.assertEqual(self.client.put('/api/node-routing/empty',json=invalid).status_code,422)
+        from backend.main import find
+        self.assertEqual(find('cores',saved['core']['id']),saved['core'])
+        current['listeners']=[];current['backends']=[]
+        self.assertEqual(self.client.put('/api/node-routing/empty',json=current).status_code,200)
+        self.assertEqual(find('cores',saved['core']['id'])['listeners'],[])
+        self.assertNotIn('new-targets',[b['id'] for b in self.client.get('/api/state').json()['backends']])
+
 
 
 if __name__ == '__main__':

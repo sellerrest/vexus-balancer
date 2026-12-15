@@ -4,7 +4,6 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
-  Check,
   CheckCheck,
   ChevronDown,
   ChevronRight,
@@ -33,43 +32,24 @@ import {
   Waves,
   X,
 } from "lucide-react";
-import type {
-  Backend,
-  Core,
-  Listener,
-  Node,
-  Route,
-  Sample,
-  State,
-  Status,
-  Target,
-} from "./types";
+import type { Core, Listener, Node, Sample, State, Status } from "./types";
 import "./style.css";
 import { aggregateSamples } from "./metrics";
 import RoutingTopology from "./RoutingTopology";
 import DomainRulesEditor from "./DomainRulesEditor";
-import type { Channel } from "./topology";
+import { domainLabel, type Channel } from "./topology";
+import ChannelSettings from "./ChannelSettings";
+import GuiDialog from "./GuiDialog";
+import { channelFor } from "./routing";
+import "./unified.css";
 
 const uid = () =>
   crypto.randomUUID?.() ||
   `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-const modes: Record<string, string> = {
-  "l4-port": "L4 Port",
-  "l4-sni": "L4 TCP · SNI",
-  "l7-http": "L7 HTTP",
-};
-const algorithms: Record<string, string> = {
-  "first-alive": "Первая доступная",
-  "round-robin": "Round-Robin",
-  "least-ping": "Least-Ping",
-  "least-load": "Least-Load",
-  "ip-hash": "IP Hash",
-  "least-con": "Least-Connections",
-};
 const bytes = (v = 0) => {
-  if (!v) return "0 B";
-  const n = Math.min(4, Math.floor(Math.log(v) / Math.log(1024)));
-  return `${(v / 1024 ** n).toFixed(n ? 1 : 0)} ${["B", "KB", "MB", "GB", "TB"][n]}`;
+  if (!Number.isFinite(v) || v <= 0) return "0 B";
+  const n = Math.max(0, Math.min(4, Math.floor(Math.log(v) / Math.log(1024))));
+  return `${(v / 1024 ** n).toFixed(n || v < 1 ? 1 : 0)} ${["B", "KB", "MB", "GB", "TB"][n]}`;
 };
 const ago = (s = 0) =>
   s < 60
@@ -195,17 +175,7 @@ function Empty({
     </div>
   );
 }
-function Modal({
-  title,
-  subtitle,
-  icon: Icon = Settings2,
-  onClose,
-  children,
-  onSave,
-  busy,
-  wide = false,
-  saveLabel = "Сохранить",
-}: {
+function Modal(props: {
   title: string;
   subtitle?: string;
   icon?: typeof Network;
@@ -216,74 +186,8 @@ function Modal({
   wide?: boolean;
   saveLabel?: string;
 }) {
-  useEffect(() => {
-    const f = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) onClose();
-    };
-    document.addEventListener("keydown", f);
-    const old = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.removeEventListener("keydown", f);
-      document.body.style.overflow = old;
-    };
-  }, [busy, onClose]);
-  return (
-    <div
-      className="overlay"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !busy) onClose();
-      }}
-    >
-      <form
-        className={`modal ${wide ? "wide" : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onSubmit={(e) => {
-          e.preventDefault();
-          void onSave();
-        }}
-      >
-        <header className="modal-header">
-          <div className="title-icon">
-            <Icon size={21} />
-            <div>
-              <h2>{title}</h2>
-              {subtitle && <p>{subtitle}</p>}
-            </div>
-          </div>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Закрыть"
-            onClick={onClose}
-          >
-            <X size={20} />
-          </button>
-        </header>
-        <div className="modal-content">{children}</div>
-        <footer>
-          <span className="muted footer-hint">
-            <ShieldCheck size={14} /> Применение без разрыва сессий
-          </span>
-          <Button onClick={onClose} disabled={busy}>
-            Отмена
-          </Button>
-          <Button primary type="submit" disabled={busy}>
-            {busy ? (
-              <RefreshCw className="spin" size={15} />
-            ) : (
-              <Check size={15} />
-            )}{" "}
-            {saveLabel}
-          </Button>
-        </footer>
-      </form>
-    </div>
-  );
+  return <GuiDialog {...props} />;
 }
-
 function Chart({
   samples,
   metric = "traffic",
@@ -339,8 +243,8 @@ function Chart({
       >
         <defs>
           <linearGradient id={"area-" + metric} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#6397ed" stopOpacity=".23" />
-            <stop offset="100%" stopColor="#6397ed" stopOpacity="0" />
+            <stop offset="0%" stopColor="#60c6da" stopOpacity=".23" />
+            <stop offset="100%" stopColor="#60c6da" stopOpacity="0" />
           </linearGradient>
         </defs>
         {[19, 91, 164].map((y) => (
@@ -350,7 +254,7 @@ function Chart({
             y1={y}
             x2="1000"
             y2={y}
-            stroke="#303036"
+            stroke="#2b4650"
             strokeDasharray="4 5"
           />
         ))}
@@ -361,7 +265,7 @@ function Chart({
         <polyline
           points={pts(metric === "active" ? "active" : "outgoing")}
           fill="none"
-          stroke="#6397ed"
+          stroke="#60c6da"
           strokeWidth="2.5"
           vectorEffect="non-scaling-stroke"
         />
@@ -416,13 +320,11 @@ function Chart({
 
 function NodeEditor({
   initial,
-  cores,
   onClose,
   onSaved,
   notify,
 }: {
   initial: Node;
-  cores: Core[];
   onClose: () => void;
   onSaved: () => void;
   notify: (s: string, error?: boolean) => void;
@@ -444,7 +346,7 @@ function NodeEditor({
       onSave={async () => {
         setBusy(true);
         try {
-          await api("/nodes/" + n.id, "PUT", n);
+          await api("/nodes/" + n.id, "PUT", { ...n, core_id: undefined });
           onSaved();
           onClose();
           notify("Узел сохранён. Проверяем подключение…");
@@ -524,19 +426,6 @@ function NodeEditor({
               />
             </Field>
           </div>
-          <Field label="Конфигурация ядра">
-            <select
-              value={n.core_id}
-              onChange={(e) => set("core_id", e.target.value)}
-            >
-              <option value="">Без правил</option>
-              {cores.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </Field>
           <Field
             label="API-ключ"
             hint="Ключ находится в data/api-token.txt на узле"
@@ -634,786 +523,6 @@ function NodeEditor({
   );
 }
 
-function BackendEditor({
-  initial,
-  onClose,
-  onSaved,
-  notify,
-}: {
-  initial: Backend;
-  onClose: () => void;
-  onSaved: () => void;
-  notify: (s: string, error?: boolean) => void;
-}) {
-  const [b, setB] = useState<Backend>(structuredClone(initial));
-  const [busy, setBusy] = useState(false);
-  const setTarget = (i: number, patch: Partial<Target>) =>
-    setB((p) => ({
-      ...p,
-      targets: p.targets.map((t, j) => (i === j ? { ...t, ...patch } : t)),
-    }));
-  return (
-    <Modal
-      title={initial.name ? "Редактировать backend" : "Создать backend"}
-      subtitle="Группа серверов и распределение соединений"
-      icon={Database}
-      onClose={onClose}
-      busy={busy}
-      wide
-      onSave={async () => {
-        setBusy(true);
-        try {
-          await api("/backends/" + b.id, "PUT", b);
-          onSaved();
-          onClose();
-          notify("Backend сохранён");
-        } catch (e) {
-          notify((e as Error).message, true);
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
-      <div className="two-col">
-        <Field label="Название backend">
-          <input
-            required
-            value={b.name}
-            onChange={(e) => setB({ ...b, name: e.target.value })}
-            placeholder="Например, Web production"
-          />
-        </Field>
-        <Field label="Алгоритм балансировки">
-          <select
-            value={b.algorithm}
-            onChange={(e) => setB({ ...b, algorithm: e.target.value })}
-          >
-            {Object.entries(algorithms).map(([v, s]) => (
-              <option key={v} value={v}>
-                {s}
-              </option>
-            ))}
-          </select>
-        </Field>
-      </div>
-      {b.algorithm === "ip-hash" && (
-        <Field
-          label="Период привязки IP, сек"
-          hint="В течение периода один IP попадает на один сервер; изменение состава пула может изменить выбор."
-        >
-          <input
-            type="number"
-            required
-            min="1"
-            max="2592000"
-            value={b.hash_ttl}
-            onChange={(e) => setB({ ...b, hash_ttl: +e.target.value })}
-          />
-        </Field>
-      )}
-      <div className="section-label">
-        <div>
-          <h3>
-            Исходящие серверы <Badge>{b.targets.length}</Badge>
-          </h3>
-          <p>Вес определяет долю трафика или приоритет выбора.</p>
-        </div>
-        <Button
-          small
-          onClick={() =>
-            setB({
-              ...b,
-              targets: [
-                ...b.targets,
-                {
-                  id: uid(),
-                  address: "",
-                  weight: 1,
-                  enabled: true,
-                  load_url: "",
-                },
-              ],
-            })
-          }
-        >
-          <Plus size={14} />
-          Добавить сервер
-        </Button>
-      </div>
-      <div className="target-list">
-        {b.targets.map((t, i) => (
-          <div className="target-row" key={t.id}>
-            <div className="target-num">
-              <Server size={17} />
-            </div>
-            <Field label="Адрес сервера">
-              <input
-                required
-                placeholder="10.0.0.1:8080"
-                value={t.address}
-                onChange={(e) => setTarget(i, { address: e.target.value })}
-              />
-            </Field>
-            <Field label="Вес">
-              <input
-                required
-                type="number"
-                min="1"
-                max="10000"
-                value={t.weight}
-                onChange={(e) => setTarget(i, { weight: +e.target.value })}
-              />
-            </Field>
-            <Toggle
-              value={t.enabled}
-              onChange={(v) => setTarget(i, { enabled: v })}
-              label="Включён"
-            />
-            <button
-              type="button"
-              className="icon-btn danger"
-              aria-label="Удалить сервер"
-              disabled={b.targets.length === 1}
-              onClick={() =>
-                setB({ ...b, targets: b.targets.filter((_, j) => i !== j) })
-              }
-            >
-              <Trash2 size={16} />
-            </button>
-            {b.algorithm === "least-load" && (
-              <div className="load-url">
-                <Field
-                  label="URL метрики нагрузки (опционально)"
-                  hint={
-                    'GET → {"load": 0.42}. Без метрики: активные сессии / вес.'
-                  }
-                >
-                  <input
-                    type="url"
-                    placeholder="http://10.0.0.1:9100/load"
-                    value={t.load_url}
-                    onChange={(e) => setTarget(i, { load_url: e.target.value })}
-                  />
-                </Field>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-      <div className="info-note">
-        <Activity size={17} />
-        <span>
-          {b.algorithm === "least-ping"
-            ? "Least-Ping использует время TCP connect, а не ICMP. Для UDP TCP-проверка не исключает сервер из пула."
-            : b.algorithm === "least-con"
-              ? "Выбирается сервер с наименьшим числом активных сессий с учётом веса. Счётчики локальны для каждой ноды."
-              : "Проверка TCP-серверов каждые 5 секунд. Уже открытые соединения сохраняют выбранный сервер при изменении пула."}
-        </span>
-      </div>
-    </Modal>
-  );
-}
-
-function HeaderConditions({
-  headers,
-  onChange,
-}: {
-  headers: Record<string, string>;
-  onChange: (h: Record<string, string>) => void;
-}) {
-  const [rows, setRows] = useState(() =>
-    Object.entries(headers).map(([key, value]) => ({ id: uid(), key, value })),
-  );
-  useEffect(() => {
-    const committed = Object.fromEntries(
-      rows.filter((r) => r.key.trim()).map((r) => [r.key.trim(), r.value]),
-    );
-    if (JSON.stringify(committed) !== JSON.stringify(headers))
-      setRows(
-        Object.entries(headers).map(([key, value]) => ({
-          id: uid(),
-          key,
-          value,
-        })),
-      );
-  }, [headers]);
-  const update = (next: typeof rows) => {
-    setRows(next);
-    onChange(
-      Object.fromEntries(
-        next.filter((r) => r.key.trim()).map((r) => [r.key.trim(), r.value]),
-      ),
-    );
-  };
-  return (
-    <div className="headers-editor">
-      {rows.map((row, i) => (
-        <div key={row.id} className="header-row">
-          <input
-            aria-label="Имя заголовка"
-            placeholder="Referer"
-            required
-            value={row.key}
-            onChange={(e) =>
-              update(
-                rows.map((r, j) =>
-                  i === j ? { ...r, key: e.target.value } : r,
-                ),
-              )
-            }
-          />
-          <input
-            aria-label="Значение заголовка"
-            placeholder="https://google.com/"
-            value={row.value}
-            onChange={(e) =>
-              update(
-                rows.map((r, j) =>
-                  i === j ? { ...r, value: e.target.value } : r,
-                ),
-              )
-            }
-          />
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Удалить заголовок"
-            onClick={() => update(rows.filter((_, j) => i !== j))}
-          >
-            <X size={15} />
-          </button>
-        </div>
-      ))}
-      <button
-        type="button"
-        className="text-button"
-        onClick={() => setRows([...rows, { id: uid(), key: "", value: "" }])}
-      >
-        <Plus size={13} /> Условие по заголовку
-      </button>
-    </div>
-  );
-}
-
-function CoreEditor({
-  initial,
-  initialListener,
-  backends,
-  onClose,
-  onSaved,
-  notify,
-}: {
-  initial: Core;
-  initialListener?: string;
-  backends: Backend[];
-  onClose: () => void;
-  onSaved: () => void;
-  notify: (s: string, error?: boolean) => void;
-}) {
-  const [c, setC] = useState<Core>(() => ({
-    ...structuredClone(initial),
-    listeners: initial.listeners.map((l) => ({
-      ...structuredClone(l),
-      alpn: l.alpn || ["http/1.1"],
-      routes: l.routes.map((r) => ({
-        sni: r.sni,
-        path: r.path,
-        headers: { ...r.headers },
-        backend_id: r.backend_id,
-        scheme: r.scheme || "http",
-        alpn: r.alpn || "auto",
-        tls_verify: r.tls_verify ?? true,
-        tls_server_name: r.tls_server_name || "",
-      })),
-    })),
-  }));
-  const [busy, setBusy] = useState(false);
-  const [selected, setSelected] = useState(
-    Math.max(
-      0,
-      initial.listeners.findIndex((l) => l.id === initialListener),
-    ),
-  );
-  const l = c.listeners[selected];
-  const setListener = (patch: Partial<Listener>) =>
-    setC((p) => ({
-      ...p,
-      listeners: p.listeners.map((item, i) =>
-        i === selected ? { ...item, ...patch } : item,
-      ),
-    }));
-  const route = (): Route => ({
-    sni: "",
-    path: "",
-    headers: {},
-    backend_id: backends[0]?.id || "",
-    scheme: "http",
-    alpn: "auto",
-    tls_verify: true,
-    tls_server_name: "",
-  });
-  const add = () => {
-    setSelected(c.listeners.length);
-    setC({
-      ...c,
-      listeners: [
-        ...c.listeners,
-        {
-          id: uid(),
-          name: `Слушатель ${c.listeners.length + 1}`,
-          bind: `0.0.0.0:${1060 + c.listeners.length}`,
-          mode: "l4-port",
-          protocol: "tcp",
-          tls: false,
-          alpn: ["http/1.1"],
-          cert_location: "node",
-          cert_file: "",
-          key_file: "",
-          routes: [route()],
-        },
-      ],
-    });
-  };
-  const setRoute = (i: number, patch: Partial<Route>) =>
-    setListener({
-      routes: l.routes.map((r, j) => (i === j ? { ...r, ...patch } : r)),
-    });
-  return (
-    <Modal
-      title={initial.name ? "Настроить ядро" : "Создать ядро"}
-      subtitle="Слушатели, маршруты и TLS-терминация"
-      icon={Cpu}
-      onClose={onClose}
-      busy={busy}
-      wide
-      onSave={async () => {
-        setBusy(true);
-        try {
-          await api("/cores/" + c.id, "PUT", c);
-          onSaved();
-          onClose();
-          notify("Ядро сохранено. Настройки передаются узлам");
-        } catch (e) {
-          notify((e as Error).message, true);
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
-      <Field label="Название конфигурации">
-        <input
-          required
-          value={c.name}
-          onChange={(e) => setC({ ...c, name: e.target.value })}
-          placeholder="Например, Production gateway"
-        />
-      </Field>
-      <div className="core-layout">
-        <aside className="listeners-side">
-          <div className="section-label">
-            <h3>
-              Слушатели <Badge>{c.listeners.length}</Badge>
-            </h3>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={add}
-              aria-label="Добавить слушатель"
-            >
-              <Plus size={17} />
-            </button>
-          </div>
-          {c.listeners.map((item, i) => (
-            <button
-              type="button"
-              className={`listener-tab ${i === selected ? "selected" : ""}`}
-              key={item.id}
-              onClick={() => setSelected(i)}
-            >
-              <Radio size={16} />
-              <div>
-                <strong>{item.name}</strong>
-                <small>
-                  {item.bind} · {item.protocol.toUpperCase()}
-                </small>
-              </div>
-              <ChevronRight size={14} />
-            </button>
-          ))}
-          {c.listeners.length === 0 && (
-            <Button small onClick={add}>
-              <Plus size={14} />
-              Добавить
-            </Button>
-          )}
-          <div className="side-tip">
-            <ShieldCheck size={16} />
-            <p>Открытые сессии продолжают работать со своей конфигурацией.</p>
-          </div>
-        </aside>
-        <div className="listener-content">
-          {!l ? (
-            <Empty
-              icon={Radio}
-              title="Добавьте слушатель"
-              text="Укажите порт, режим и backend для входящего трафика."
-              action={
-                <Button small onClick={add}>
-                  <Plus size={14} />
-                  Создать слушатель
-                </Button>
-              }
-            />
-          ) : (
-            <>
-              <div className="section-label">
-                <h3>
-                  <Radio size={16} /> Настройки слушателя
-                </h3>
-                <button
-                  type="button"
-                  className="icon-btn danger"
-                  aria-label="Удалить слушатель"
-                  onClick={() => {
-                    setC({
-                      ...c,
-                      listeners: c.listeners.filter((_, i) => i !== selected),
-                    });
-                    setSelected(Math.max(0, selected - 1));
-                  }}
-                >
-                  <Trash2 size={16} />
-                </button>
-              </div>
-              <div className="two-col">
-                <Field label="Название">
-                  <input
-                    required
-                    value={l.name}
-                    onChange={(e) => setListener({ name: e.target.value })}
-                  />
-                </Field>
-                <Field label="Адрес прослушивания">
-                  <input
-                    required
-                    value={l.bind}
-                    onChange={(e) => setListener({ bind: e.target.value })}
-                    placeholder="0.0.0.0:1060"
-                  />
-                </Field>
-                <Field label="Режим">
-                  <select
-                    value={l.mode}
-                    onChange={(e) => {
-                      const mode = e.target.value;
-                      setListener({
-                        mode,
-                        protocol: mode === "l4-port" ? l.protocol : "tcp",
-                        tls: mode === "l7-http" && l.tls,
-                        routes:
-                          mode === "l4-port"
-                            ? [
-                                {
-                                  ...route(),
-                                  backend_id: l.routes[0]?.backend_id || "",
-                                },
-                              ]
-                            : l.routes.map((r) => ({
-                                ...r,
-                                path: "",
-                                headers: {},
-                                scheme: "http",
-                                alpn: "auto",
-                                tls_verify: true,
-                                tls_server_name: "",
-                              })),
-                      });
-                    }}
-                  >
-                    {Object.entries(modes).map(([v, s]) => (
-                      <option key={v} value={v}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="Протокол">
-                  <select
-                    value={l.protocol}
-                    onChange={(e) => setListener({ protocol: e.target.value })}
-                  >
-                    <option value="tcp">TCP</option>
-                    {l.mode === "l4-port" && <option value="udp">UDP</option>}
-                  </select>
-                </Field>
-              </div>
-              {l.mode === "l7-http" && (
-                <div className="tls-box">
-                  <Toggle
-                    value={l.tls}
-                    onChange={(v) => setListener({ tls: v })}
-                    label="Расшифровывать TLS-трафик"
-                  />
-                  {l.tls && (
-                    <>
-                      <Field
-                        label="ALPN клиента"
-                        hint="Для WebSocket включите h1. При выборе обоих HTTP/2 имеет приоритет."
-                      >
-                        <select
-                          value={
-                            l.alpn.length === 2
-                              ? "both"
-                              : l.alpn[0] === "h2"
-                                ? "h2"
-                                : "h1"
-                          }
-                          onChange={(e) =>
-                            setListener({
-                              alpn:
-                                e.target.value === "both"
-                                  ? ["h2", "http/1.1"]
-                                  : e.target.value === "h2"
-                                    ? ["h2"]
-                                    : ["http/1.1"],
-                            })
-                          }
-                        >
-                          <option value="h1">h1 · HTTP/1.1</option>
-                          <option value="h2">h2 · HTTP/2</option>
-                          <option value="both">h2 + h1</option>
-                        </select>
-                      </Field>
-                      <div className="segmented">
-                        <button
-                          type="button"
-                          className={
-                            l.cert_location === "node" ? "selected" : ""
-                          }
-                          onClick={() => setListener({ cert_location: "node" })}
-                        >
-                          <Server size={14} />
-                          Сертификат на ноде
-                        </button>
-                        <button
-                          type="button"
-                          className={
-                            l.cert_location === "panel" ? "selected" : ""
-                          }
-                          onClick={() =>
-                            setListener({ cert_location: "panel" })
-                          }
-                        >
-                          <LayoutDashboard size={14} />
-                          На панели
-                        </button>
-                      </div>
-                      <Field label="Путь до сертификата (PEM)">
-                        <input
-                          required
-                          value={l.cert_file}
-                          onChange={(e) =>
-                            setListener({ cert_file: e.target.value })
-                          }
-                          placeholder="/etc/letsencrypt/live/example.com/fullchain.pem"
-                        />
-                      </Field>
-                      <Field label="Путь до приватного ключа">
-                        <input
-                          required
-                          value={l.key_file}
-                          onChange={(e) =>
-                            setListener({ key_file: e.target.value })
-                          }
-                          placeholder="/etc/letsencrypt/live/example.com/privkey.pem"
-                        />
-                      </Field>
-                      <small>
-                        При выборе панели PEM и ключ передаются ноде по
-                        защищённому API.
-                      </small>
-                    </>
-                  )}
-                </div>
-              )}
-              <div className="section-label">
-                <div>
-                  <h3>
-                    Маршруты <Badge>{l.routes.length}</Badge>
-                  </h3>
-                  <p>
-                    Проверяются сверху вниз. Пустое условие — любое значение.
-                  </p>
-                </div>
-                {l.mode !== "l4-port" && (
-                  <Button
-                    small
-                    onClick={() =>
-                      setListener({ routes: [...l.routes, route()] })
-                    }
-                  >
-                    <Plus size={13} />
-                    Маршрут
-                  </Button>
-                )}
-              </div>
-              {l.routes.map((r, i) => (
-                <div className="route-card" key={`${l.id}-${i}`}>
-                  <div className="route-head">
-                    <span>
-                      <GitBranch size={14} /> Маршрут {i + 1}
-                    </span>
-                    <div>
-                      {i > 0 && (
-                        <button
-                          type="button"
-                          className="text-button"
-                          onClick={() => {
-                            const routes = [...l.routes];
-                            [routes[i - 1], routes[i]] = [
-                              routes[i],
-                              routes[i - 1],
-                            ];
-                            setListener({ routes });
-                          }}
-                        >
-                          Выше
-                        </button>
-                      )}
-                      {l.routes.length > 1 && (
-                        <button
-                          type="button"
-                          className="icon-btn danger"
-                          aria-label="Удалить маршрут"
-                          onClick={() =>
-                            setListener({
-                              routes: l.routes.filter((_, j) => i !== j),
-                            })
-                          }
-                        >
-                          <X size={14} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="two-col">
-                    {l.mode !== "l4-port" && (
-                      <Field label="TLS SNI">
-                        <input
-                          value={r.sni}
-                          onChange={(e) => setRoute(i, { sni: e.target.value })}
-                          placeholder="example.com или *.example.com"
-                        />
-                      </Field>
-                    )}
-                    <Field label="Backend">
-                      <select
-                        required
-                        value={r.backend_id}
-                        onChange={(e) =>
-                          setRoute(i, { backend_id: e.target.value })
-                        }
-                      >
-                        <option value="" disabled>
-                          Выберите backend
-                        </option>
-                        {backends.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                    {l.mode === "l7-http" && (
-                      <>
-                        <Field label="Префикс пути">
-                          <input
-                            value={r.path}
-                            onChange={(e) =>
-                              setRoute(i, { path: e.target.value })
-                            }
-                            placeholder="/api/"
-                          />
-                        </Field>
-                        <Field label="Протокол backend">
-                          <select
-                            value={r.scheme}
-                            onChange={(e) =>
-                              setRoute(i, {
-                                scheme: e.target.value as Route["scheme"],
-                              })
-                            }
-                          >
-                            <option value="http">HTTP</option>
-                            <option value="https">HTTPS</option>
-                          </select>
-                        </Field>
-                        <Field
-                          label="ALPN backend"
-                          hint="WebSocket автоматически использует h1. HTTP + h2 означает h2c."
-                        >
-                          <select
-                            value={r.alpn}
-                            onChange={(e) =>
-                              setRoute(i, {
-                                alpn: e.target.value as Route["alpn"],
-                              })
-                            }
-                          >
-                            <option value="auto">Авто</option>
-                            <option value="h1">h1 · HTTP/1.1</option>
-                            <option value="h2">h2 · HTTP/2</option>
-                          </select>
-                        </Field>
-                        {r.scheme === "https" && (
-                          <Field
-                            label="TLS SNI backend"
-                            hint="Необязательно. По умолчанию — имя или IP исходящего сервера."
-                          >
-                            <input
-                              value={r.tls_server_name}
-                              onChange={(e) =>
-                                setRoute(i, { tls_server_name: e.target.value })
-                              }
-                              placeholder="origin.example.com"
-                            />
-                          </Field>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  {l.mode === "l7-http" && r.scheme === "https" && (
-                    <div className="route-tls-verify">
-                      <Toggle
-                        value={r.tls_verify}
-                        onChange={(value) => setRoute(i, { tls_verify: value })}
-                        label="Проверять сертификат backend"
-                      />
-                    </div>
-                  )}
-                  {l.mode === "l7-http" && (
-                    <HeaderConditions
-                      key={`${l.id}-${i}`}
-                      headers={r.headers}
-                      onChange={(headers) => setRoute(i, { headers })}
-                    />
-                  )}
-                </div>
-              ))}
-              {!backends.length && (
-                <div className="info-note warning">
-                  <CircleHelp size={17} />
-                  <span>Сначала создайте backend во вкладке «Бекенды».</span>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
 function App() {
   const [auth, setAuth] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -1427,13 +536,15 @@ function App() {
     null,
   );
   const [editingNode, setEditingNode] = useState<Node | null>(null);
-  const [editingBackend, setEditingBackend] = useState<Backend | null>(null);
-  const [editingCore, setEditingCore] = useState<Core | null>(null);
+  const [editingChannels, setEditingChannels] = useState<{
+    node?: Node;
+    listener?: Listener;
+    create?: boolean;
+  } | null>(null);
   const [editingDomains, setEditingDomains] = useState<{
     channel: Channel;
     route: number;
   } | null>(null);
-  const [coreListener, setCoreListener] = useState<string>();
   const [remove, setRemove] = useState<{
     kind: string;
     id: string;
@@ -1454,6 +565,7 @@ function App() {
       const s = await api<State>("/state");
       setState(s);
       setAuth(true);
+      return s;
     } catch (e) {
       if ((e as Error).message === "Требуется вход") setAuth(false);
       else notify("Не удалось обновить данные: " + (e as Error).message, true);
@@ -1492,23 +604,11 @@ function App() {
       port: 9443,
       api_key: "",
       certificate: "",
-      core_id: state?.cores[0]?.id || "",
+      core_id: "",
       interval: 5,
       timeout: 10,
       enabled: true,
     });
-  const createBackend = () =>
-    setEditingBackend({
-      id: uid(),
-      name: "",
-      algorithm: "round-robin",
-      hash_ttl: 3600,
-      targets: [
-        { id: uid(), address: "", weight: 1, enabled: true, load_url: "" },
-      ],
-    });
-  const createCore = () =>
-    setEditingCore({ id: uid(), name: "", listeners: [] });
   const check = async (n: Node) => {
     try {
       const s = await api<Status>("/nodes/" + n.id + "/check", "POST");
@@ -1603,7 +703,7 @@ function App() {
           </div>
         </form>
         <span className="login-footer">
-          Vexus Balancer · Control plane v0.2.0
+          Vexus Balancer · Control plane v0.2.1
         </span>
       </div>
     );
@@ -1613,18 +713,29 @@ function App() {
       n.name.toLowerCase().includes(query.toLowerCase()) ||
       n.address.includes(query),
   );
-  const backends = s.backends.filter((b) =>
-    b.name.toLowerCase().includes(query.toLowerCase()),
-  );
-  const cores = s.cores.filter((c) =>
-    c.name.toLowerCase().includes(query.toLowerCase()),
-  );
   const online = s.nodes.filter((n) => n.enabled && n.status?.online).length;
   const active = s.nodes.reduce((v, n) => v + (n.status?.active || 0), 0);
   const total = s.nodes.reduce((v, n) => v + (n.status?.total || 0), 0);
   const incoming = s.nodes.reduce((v, n) => v + (n.status?.bytes_in || 0), 0);
   const outgoing = s.nodes.reduce((v, n) => v + (n.status?.bytes_out || 0), 0);
-  const listeners = s.cores.reduce((v, c) => v + c.listeners.length, 0);
+  const listeners = s.nodes.reduce(
+    (v, n) =>
+      v + (s.cores.find((c) => c.id === n.core_id)?.listeners.length || 0),
+    0,
+  );
+  const assignedCoreIDs = new Set(s.nodes.map((n) => n.core_id));
+  const usedPools = new Set(
+    s.cores
+      .filter((c) => assignedCoreIDs.has(c.id))
+      .flatMap((c) =>
+        c.listeners.flatMap((l) => l.routes.map((r) => r.backend_id)),
+      ),
+  );
+  const targetCount = new Set(
+    s.backends
+      .filter((b) => usedPools.has(b.id))
+      .flatMap((b) => b.targets.map((t) => t.address)),
+  ).size;
   const issues = s.nodes.filter(
     (n) => n.enabled && (!n.status?.online || n.status.sync_error),
   );
@@ -1632,15 +743,11 @@ function App() {
     { name: "Главная", icon: LayoutDashboard },
     { name: "Статистика", icon: Activity },
     { name: "Узлы", icon: Network, count: s.nodes.length },
-    { name: "Ядра (Правила)", icon: Cpu, count: s.cores.length },
-    { name: "Бекенды", icon: Database, count: s.backends.length },
   ];
   const descriptions: Record<string, string> = {
     Главная: "Обзор инфраструктуры и состояния балансировки",
     Статистика: "Соединения и трафик ваших узлов",
     Узлы: "Подключение и мониторинг серверов балансировки",
-    "Ядра (Правила)": "Конфигурации слушателей и маршрутизации",
-    Бекенды: "Серверные пулы и алгоритмы распределения",
   };
   return (
     <>
@@ -1659,7 +766,7 @@ function App() {
             </div>
             <div>
               <strong>
-                VEXUS<span className="version">v0.1</span>
+                VEXUS<span className="version">v0.2.1</span>
               </strong>
               <small>BALANCER CONTROL</small>
             </div>
@@ -1807,22 +914,9 @@ function App() {
                   <RefreshCw size={15} className={refresh ? "spin" : ""} />
                   <span className="refresh-label">Обновить</span>
                 </Button>
-                <Button
-                  primary
-                  onClick={
-                    page === "Бекенды"
-                      ? createBackend
-                      : page === "Ядра (Правила)"
-                        ? createCore
-                        : createNode
-                  }
-                >
+                <Button primary onClick={createNode}>
                   <Plus size={16} />
-                  {page === "Бекенды"
-                    ? "Создать backend"
-                    : page === "Ядра (Правила)"
-                      ? "Создать ядро"
-                      : "Добавить узел"}
+                  Добавить узел
                 </Button>
               </div>
             </div>
@@ -1880,11 +974,11 @@ function App() {
                   />
                   <Metric
                     icon={Radio}
-                    label="Слушатели"
+                    label="Каналы"
                     value={listeners}
                     footer={
                       <>
-                        <span>{s.cores.length} конфигураций</span>
+                        <span>Настройка портов на схеме</span>
                         <Badge tone="blue">L4 / L7</Badge>
                       </>
                     }
@@ -1893,6 +987,7 @@ function App() {
                 {page === "Главная" && (
                   <RoutingTopology
                     state={s}
+                    onAdd={() => setEditingChannels({ create: true })}
                     onEdit={(channel, route) =>
                       setEditingDomains({ channel, route })
                     }
@@ -1994,6 +1089,7 @@ function App() {
                   <NodeTable
                     nodes={s.nodes}
                     cores={s.cores}
+                    onRoutes={(node) => setEditingChannels({ node })}
                     onEdit={setEditingNode}
                     onCheck={check}
                     onDelete={(n) =>
@@ -2074,14 +1170,14 @@ function App() {
                       <ChevronRight size={16} />
                       <div>
                         <Cpu size={21} />
-                        <b>{s.cores.length}</b>
-                        <span>ядер</span>
+                        <b>{listeners}</b>
+                        <span>каналов</span>
                       </div>
                       <ChevronRight size={16} />
                       <div>
                         <Database size={21} />
-                        <b>{s.backends.length}</b>
-                        <span>бекендов</span>
+                        <b>{targetCount}</b>
+                        <span>целей</span>
                       </div>
                     </div>
                     <div className="summary-note">
@@ -2130,7 +1226,7 @@ function App() {
                     <div>
                       <h2>
                         <Database size={17} />
-                        Серверы backend
+                        Целевые серверы
                       </h2>
                       <p>Проверки TCP connect и локальные счётчики нод</p>
                     </div>
@@ -2139,7 +1235,7 @@ function App() {
                     <table>
                       <thead>
                         <tr>
-                          <th>Узел / backend</th>
+                          <th>Узел / маршруты</th>
                           <th>Сервер</th>
                           <th>TCP-проверка</th>
                           <th>Задержка</th>
@@ -2155,11 +1251,24 @@ function App() {
                               <td>
                                 <strong>{n.name}</strong>
                                 <small>
-                                  {
-                                    s.backends.find(
-                                      (b) => b.id === t.backend_id,
-                                    )?.name
-                                  }
+                                  {[
+                                    ...new Set(
+                                      s.cores
+                                        .find((c) => c.id === n.core_id)
+                                        ?.listeners.flatMap((l) =>
+                                          l.routes
+                                            .filter(
+                                              (r) =>
+                                                r.backend_id === t.backend_id,
+                                            )
+                                            .map((r) =>
+                                              l.mode === "l4-port"
+                                                ? `Порт ${l.bind.split(":").at(-1)}`
+                                                : domainLabel(r.sni),
+                                            ),
+                                        ) || [],
+                                    ),
+                                  ].join(", ")}
                                 </small>
                               </td>
                               <td className="mono">{t.address}</td>
@@ -2200,36 +1309,25 @@ function App() {
                     <Empty
                       icon={Activity}
                       title="Нет метрик серверов"
-                      text="Назначьте узлу ядро с backend и дождитесь опроса."
+                      text="Добавьте канал и цели на схеме. Метрики появятся после опроса узла."
                     />
                   )}
                 </section>
               </>
             )}
-            {["Узлы", "Ядра (Правила)", "Бекенды"].includes(page) && (
+            {page === "Узлы" && (
               <>
                 <div className="list-toolbar">
                   <div className="list-tabs">
                     <span className="selected">
-                      {page === "Узлы"
-                        ? "Все узлы"
-                        : page === "Бекенды"
-                          ? "Все бекенды"
-                          : "Все конфигурации"}
-                      <Badge>
-                        {page === "Узлы"
-                          ? s.nodes.length
-                          : page === "Бекенды"
-                            ? s.backends.length
-                            : s.cores.length}
-                      </Badge>
+                      Все узлы <Badge>{s.nodes.length}</Badge>
                     </span>
                   </div>
                   <div className="search">
                     <Search size={16} />
                     <input
                       aria-label="Поиск"
-                      placeholder="Поиск по названию…"
+                      placeholder="Название или IP…"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                     />
@@ -2244,224 +1342,41 @@ function App() {
                     )}
                   </div>
                 </div>
-                {page === "Узлы" && (
-                  <section className="panel">
-                    <NodeTable
-                      nodes={nodes}
-                      cores={s.cores}
-                      onEdit={setEditingNode}
-                      onCheck={check}
-                      onDelete={(n) =>
-                        setRemove({ kind: "nodes", id: n.id, name: n.name })
+                <section className="panel">
+                  <NodeTable
+                    nodes={nodes}
+                    cores={s.cores}
+                    onEdit={setEditingNode}
+                    onRoutes={(node) => setEditingChannels({ node })}
+                    onCheck={check}
+                    onDelete={(n) =>
+                      setRemove({ kind: "nodes", id: n.id, name: n.name })
+                    }
+                  />
+                  {!nodes.length && (
+                    <Empty
+                      title={query ? "Узлы не найдены" : "Добавьте первый узел"}
+                      text={
+                        query
+                          ? "Измените поисковый запрос."
+                          : "Подключите Go-ноду, затем добавьте каналы и домены на схеме."
+                      }
+                      action={
+                        !query && (
+                          <Button primary onClick={createNode}>
+                            <Plus size={14} />
+                            Добавить узел
+                          </Button>
+                        )
                       }
                     />
-                    {!nodes.length && (
-                      <Empty
-                        title={
-                          query
-                            ? "Узлы не найдены"
-                            : "Ваша сеть начинается с узла"
-                        }
-                        text={
-                          query
-                            ? "Попробуйте изменить поисковый запрос."
-                            : "Добавьте сервер балансировки. Связь с панелью защищена сертификатом TLS."
-                        }
-                        action={
-                          !query && (
-                            <Button primary onClick={createNode}>
-                              <Plus size={14} />
-                              Добавить узел
-                            </Button>
-                          )
-                        }
-                      />
-                    )}
-                  </section>
-                )}
-                {page === "Бекенды" && (
-                  <div className="cards-grid">
-                    {backends.map((b) => (
-                      <section className="panel entity-card" key={b.id}>
-                        <div className="entity-head">
-                          <div className="entity-icon">
-                            <Database size={21} />
-                          </div>
-                          <div>
-                            <h2>{b.name}</h2>
-                            <span className="muted">
-                              {b.targets.length} исходящих серверов
-                            </span>
-                          </div>
-                          <Badge tone="blue">{algorithms[b.algorithm]}</Badge>
-                        </div>
-                        <div className="backend-targets">
-                          {b.targets.slice(0, 4).map((t) => (
-                            <div key={t.id}>
-                              <span
-                                className={`status-dot ${!t.enabled ? "gray" : ""}`}
-                              />
-                              <code>{t.address}</code>
-                              <span>
-                                вес <b>{t.weight}</b>
-                              </span>
-                            </div>
-                          ))}
-                          {b.targets.length > 4 && (
-                            <small>Ещё {b.targets.length - 4} серверов</small>
-                          )}
-                        </div>
-                        <div className="entity-footer">
-                          <span className="muted">
-                            <GitBranch size={13} />
-                            {s.cores.reduce(
-                              (v, c) =>
-                                v +
-                                c.listeners.filter((l) =>
-                                  l.routes.some((r) => r.backend_id === b.id),
-                                ).length,
-                              0,
-                            )}{" "}
-                            слушателей
-                          </span>
-                          <button
-                            className="icon-btn danger"
-                            aria-label={"Удалить " + b.name}
-                            onClick={() =>
-                              setRemove({
-                                kind: "backends",
-                                id: b.id,
-                                name: b.name,
-                              })
-                            }
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                          <Button small onClick={() => setEditingBackend(b)}>
-                            <Settings2 size={13} />
-                            Настроить
-                          </Button>
-                        </div>
-                      </section>
-                    ))}
-                    {!backends.length && (
-                      <section className="panel full-width">
-                        <Empty
-                          icon={Database}
-                          title={
-                            query
-                              ? "Бекенды не найдены"
-                              : "Создайте первый backend"
-                          }
-                          text="Объедините серверы в пул и выберите алгоритм распределения нагрузки."
-                          action={
-                            <Button primary onClick={createBackend}>
-                              <Plus size={14} />
-                              Создать backend
-                            </Button>
-                          }
-                        />
-                      </section>
-                    )}
-                  </div>
-                )}
-                {page === "Ядра (Правила)" && (
-                  <div className="cards-grid">
-                    {cores.map((c) => (
-                      <section className="panel entity-card" key={c.id}>
-                        <div className="entity-head">
-                          <div className="entity-icon">
-                            <Cpu size={21} />
-                          </div>
-                          <div>
-                            <h2>{c.name}</h2>
-                            <span className="muted">
-                              {c.listeners.length} слушателей ·{" "}
-                              {s.nodes.filter((n) => n.core_id === c.id).length}{" "}
-                              узлов
-                            </span>
-                          </div>
-                          <Badge>
-                            {c.listeners.length ? "Настроено" : "Пустое"}
-                          </Badge>
-                        </div>
-                        <div className="core-listeners">
-                          {c.listeners.slice(0, 4).map((l) => (
-                            <div key={l.id}>
-                              <Radio size={14} />
-                              <div>
-                                <strong>{l.name}</strong>
-                                <code>{l.bind}</code>
-                              </div>
-                              <Badge tone="blue">{modes[l.mode]}</Badge>
-                              <Badge>{l.protocol.toUpperCase()}</Badge>
-                            </div>
-                          ))}
-                          {!c.listeners.length && (
-                            <p className="muted">
-                              Добавьте слушатели в настройках ядра.
-                            </p>
-                          )}
-                          {c.listeners.length > 4 && (
-                            <small>
-                              Ещё {c.listeners.length - 4} слушателей
-                            </small>
-                          )}
-                        </div>
-                        <div className="entity-footer">
-                          <span className="muted">
-                            <ShieldCheck size={13} />
-                            Плавное обновление
-                          </span>
-                          <button
-                            className="icon-btn danger"
-                            aria-label={"Удалить " + c.name}
-                            onClick={() =>
-                              setRemove({
-                                kind: "cores",
-                                id: c.id,
-                                name: c.name,
-                              })
-                            }
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                          <Button small onClick={() => setEditingCore(c)}>
-                            <Settings2 size={13} />
-                            Настроить
-                          </Button>
-                        </div>
-                      </section>
-                    ))}
-                    {!cores.length && (
-                      <section className="panel full-width">
-                        <Empty
-                          icon={Cpu}
-                          title={
-                            query
-                              ? "Конфигурации не найдены"
-                              : "Создайте конфигурацию ядра"
-                          }
-                          text="Настройте слушатели TCP / UDP, SNI-маршрутизацию и правила HTTP."
-                          action={
-                            <Button primary onClick={createCore}>
-                              <Plus size={14} />
-                              Создать ядро
-                            </Button>
-                          }
-                        />
-                      </section>
-                    )}
-                  </div>
-                )}
+                  )}
+                </section>
                 <div className="info-note">
                   <ShieldCheck size={17} />
                   <span>
-                    {page === "Узлы"
-                      ? "Панель опрашивает каждый узел с заданным интервалом. Соединения защищены HTTPS и проверкой IP в сертификате."
-                      : page === "Бекенды"
-                        ? "Изменение пула серверов применяется к новым сессиям. Открытые соединения сохраняют выбранный сервер."
-                        : "Назначьте конфигурацию узлу в его настройках. Несколько SNI- или L7-правил могут использовать один порт."}
+                    «Маршруты» — каналы, домены и цели узла. Кнопка настроек —
+                    его HTTPS-подключение к панели.
                   </span>
                 </div>
               </>
@@ -2469,11 +1384,10 @@ function App() {
             <footer className="page-footer">
               <span>
                 <Waves size={13} /> Vexus Balancer{" "}
-                <span className="muted">v0.2.0</span>
+                <span className="muted">v0.2.1</span>
               </span>
               <span>
                 <span className="status-dot" /> Панель подключена{" "}
-                <span className="footer-sep">/</span> FastAPI + Go
               </span>
             </footer>
           </div>
@@ -2482,31 +1396,32 @@ function App() {
       {editingNode && (
         <NodeEditor
           initial={editingNode}
-          cores={s.cores}
           onClose={() => setEditingNode(null)}
           onSaved={() => void load()}
           notify={notify}
         />
       )}
-      {editingBackend && (
-        <BackendEditor
-          initial={editingBackend}
-          onClose={() => setEditingBackend(null)}
-          onSaved={() => void load()}
-          notify={notify}
-        />
-      )}
-      {editingCore && (
-        <CoreEditor
-          initial={editingCore}
-          initialListener={coreListener}
-          backends={s.backends}
-          onClose={() => {
-            setEditingCore(null);
-            setCoreListener(undefined);
+      {editingChannels && (
+        <ChannelSettings
+          state={s}
+          initialNode={editingChannels.node}
+          initialListener={editingChannels.listener}
+          create={editingChannels.create}
+          onClose={() => setEditingChannels(null)}
+          onSaved={async (nodeID, listenerID) => {
+            const latest = await load();
+            if (latest && listenerID) {
+              const channel = channelFor(latest, nodeID, listenerID);
+              if (channel) setEditingDomains({ channel, route: 0 });
+            }
           }}
-          onSaved={() => void load()}
-          notify={notify}
+          onDomains={(nodeID, listenerID) => {
+            const channel = channelFor(s, nodeID, listenerID);
+            if (channel) {
+              setEditingChannels(null);
+              setEditingDomains({ channel, route: 0 });
+            }
+          }}
         />
       )}
       {editingDomains && (
@@ -2520,8 +1435,10 @@ function App() {
             notify("Домены и цели сохранены");
           }}
           onSettings={() => {
-            setEditingCore(editingDomains.channel.core);
-            setCoreListener(editingDomains.channel.listener.id);
+            setEditingChannels({
+              node: editingDomains.channel.node,
+              listener: editingDomains.channel.listener,
+            });
             setEditingDomains(null);
           }}
         />
@@ -2581,71 +1498,47 @@ function App() {
         </Modal>
       )}
       {guide && (
-        <div
-          className="overlay"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setGuide(false);
-          }}
+        <GuiDialog
+          title="Подключение ноды"
+          subtitle="Установите ноду на сервере и добавьте её в панель"
+          icon={Server}
+          onClose={() => setGuide(false)}
+          footer={
+            <Button
+              primary
+              onClick={() => {
+                setGuide(false);
+                createNode();
+              }}
+            >
+              <Plus size={15} />
+              Добавить узел
+            </Button>
+          }
         >
-          <div className="modal guide-modal">
-            <header className="modal-header">
-              <h2>
-                <Server size={20} />
-                Подключение Go-ноды
-              </h2>
-              <button
-                className="icon-btn"
-                aria-label="Закрыть"
-                onClick={() => setGuide(false)}
-              >
-                <X size={18} />
-              </button>
-            </header>
-            <div className="modal-content">
-              <p>1. Соберите ноду на сервере с установленным Go:</p>
-              <pre>cd node{"\n"}go build -o vexus-node .</pre>
-              <p>2. Запустите с публичным IP сервера:</p>
-              <pre>./vexus-node --ip 203.0.113.10 --listen 0.0.0.0:9443</pre>
-              <p>
-                3. Нода создаст файлы в папке <code>data/</code>:
-              </p>
-              <ul>
-                <li>
-                  <code>api-cert.pem</code> — сертификат для панели
-                </li>
-                <li>
-                  <code>api-token.txt</code> — API-ключ
-                </li>
-                <li>
-                  <code>api-key.pem</code> — приватный ключ, хранится на ноде
-                </li>
-              </ul>
-              <p>
-                4. Добавьте узел: укажите IP, порт 9443, API-ключ и
-                PEM-сертификат. Назначьте ядро с правилами.
-              </p>
-              <div className="info-note">
-                <ShieldCheck size={17} />
-                <span>
-                  Откройте порт API только для IP панели. Порты слушателей
-                  открываются отдельно под ваши правила.
-                </span>
-              </div>
-            </div>
-            <footer>
-              <Button
-                primary
-                onClick={() => {
-                  setGuide(false);
-                  createNode();
-                }}
-              >
-                <Plus size={15} />
-                Добавить узел
-              </Button>
-            </footer>
+          <div className="gui-guide">
+            <h3>1. Установите ноду на сервере</h3>
+            <p>
+              Запустите от root. Установщик спросит порт API и дополнительные IP
+              для сертификата.
+            </p>
+            <pre>
+              {
+                "bash <(curl -fsSL https://raw.githubusercontent.com/sellerrest/vexus-balancer/main/install-node.sh)"
+              }
+            </pre>
+            <h3>2. Подключите узел</h3>
+            <p>
+              Скопируйте IP, порт HTTPS API, API-ключ и PEM-сертификат из вывода
+              установщика в форму «Добавить узел».
+            </p>
+            <h3>3. Добавьте канал на схеме</h3>
+            <p>
+              Выберите входящий порт, режим и первую цель. Нажмите на домен для
+              настройки дополнительных маршрутов, алгоритма и весов.
+            </p>
           </div>
-        </div>
+        </GuiDialog>
       )}
       {toast && (
         <div role="status" className={`toast ${toast.error ? "error" : ""}`}>
@@ -2723,12 +1616,14 @@ function NodeTable({
   nodes,
   cores,
   onEdit,
+  onRoutes,
   onCheck,
   onDelete,
 }: {
   nodes: Node[];
   cores: Core[];
   onEdit: (n: Node) => void;
+  onRoutes: (n: Node) => void;
   onCheck: (n: Node) => void;
   onDelete: (n: Node) => void;
 }) {
@@ -2739,7 +1634,7 @@ function NodeTable({
           <tr>
             <th>Название / адрес</th>
             <th>Состояние</th>
-            <th>Конфигурация</th>
+            <th>Каналы</th>
             <th>Соединения</th>
             <th>Трафик</th>
             <th>Опрос</th>
@@ -2789,11 +1684,17 @@ function NodeTable({
                   )}
                 </td>
                 <td>
-                  <span className="core-name">
-                    <Cpu size={13} />
-                    {cores.find((c) => c.id === n.core_id)?.name ||
-                      "Не назначена"}
-                  </span>
+                  <button
+                    type="button"
+                    className="node-routes-button"
+                    aria-label={"Маршруты " + n.name}
+                    onClick={() => onRoutes(n)}
+                  >
+                    <GitBranch size={14} />
+                    {cores.find((c) => c.id === n.core_id)?.listeners.length ||
+                      0}{" "}
+                    каналов <ChevronRight size={13} />
+                  </button>
                   <small>{n.status?.listeners || 0} активных портов</small>
                 </td>
                 <td>

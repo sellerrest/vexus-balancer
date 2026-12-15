@@ -327,7 +327,7 @@ async def lifespan(app):
     LOOP = None
 
 
-app = FastAPI(title='Vexus Balancer', version='0.2.0', lifespan=lifespan)
+app = FastAPI(title='Vexus Balancer', version='0.2.1', lifespan=lifespan)
 
 
 @app.middleware('http')
@@ -429,6 +429,15 @@ def save_core(identity: str, item: Core):
         for r in l.routes:
             find('backends', r.backend_id)
     validate_proxy_usage([item], {b['id']: Backend(**b) for b in all_objects('backends')})
+    validate_bindings(item)
+    put('cores', item.model_dump())
+    changed()
+    return item
+
+
+def validate_bindings(item):
+    if len({l.id for l in item.listeners}) != len(item.listeners):
+        raise HTTPException(422, 'ID каналов должны быть уникальны')
     # Bind validation mirrors the node's grouping rules; node performs final socket/TLS checks.
     groups = {}
     for l in item.listeners:
@@ -437,9 +446,6 @@ def save_core(identity: str, item: Core):
         if key in groups and (groups[key] != signature or l.mode == 'l4-port'):
             raise HTTPException(422, 'На одном адресе и порту совместимы только правила одного режима SNI или L7')
         groups[key] = signature
-    put('cores', item.model_dump())
-    changed()
-    return item
 
 
 def validate_proxy_usage(cores, backends):
@@ -500,9 +506,80 @@ def save_domain_rules(core_id: str, listener_id: str, item: DomainRulesUpdate):
     return current
 
 
+class NodeRoutingUpdate(BaseModel):
+    original_core: Core | None = None
+    original_backends: list[Backend] = Field(default_factory=list)
+    listeners: list[Listener]
+    backends: list[Backend]
+
+
+@app.put('/api/node-routing/{node_id}')
+@locked
+def save_node_routing(node_id: str, item: NodeRoutingUpdate):
+    node = find('nodes', node_id)
+    original = Core(**find('cores', node['core_id'])) if node.get('core_id') else None
+    if original != item.original_core:
+        raise HTTPException(409, 'Маршруты узла изменились. Откройте настройки заново.')
+    previous_ids = {r.backend_id for l in original.listeners for r in l.routes} if original else set()
+    baselines = {b.id: b for b in item.original_backends}
+    if set(baselines) != previous_ids or len(baselines) != len(item.original_backends):
+        raise HTTPException(422, 'Не передан исходный снимок целей узла')
+    stored = {b['id']: Backend(**b) for b in all_objects('backends')}
+    if any(stored.get(identity) != baseline for identity, baseline in baselines.items()):
+        raise HTTPException(409, 'Цели изменились. Откройте настройки заново.')
+    updates = {b.id: b.model_copy(deep=True) for b in item.backends}
+    used = {r.backend_id for l in item.listeners for r in l.routes}
+    if len(updates) != len(item.backends) or set(updates) != used:
+        raise HTTPException(422, 'Цели должны соответствовать маршрутам узла')
+    if any(identity in stored and identity not in previous_ids for identity in updates):
+        raise HTTPException(409, 'ID целей уже используется другим каналом')
+    shared = original and any(n['id'] != node_id and n.get('core_id') == original.id for n in all_objects('nodes'))
+    core = Core(id=original.id if original and not shared else secrets.token_hex(16), name=node['name'], listeners=item.listeners)
+    other_cores = [Core(**c) for c in all_objects('cores') if not original or c['id'] != original.id]
+    outside_ids = {r.backend_id for c in other_cores for l in c.listeners for r in l.routes}
+    if shared:
+        outside_ids |= previous_ids
+    # A node-local edit must never alter another node's destinations, even when
+    # legacy records share the same core or backend. Old sessions keep snapshots.
+    for identity, backend in list(updates.items()):
+        if identity in outside_ids and identity in stored and backend != stored[identity]:
+            backend.id = secrets.token_hex(16)
+            del updates[identity]
+            updates[backend.id] = backend
+            for listener in core.listeners:
+                for route in listener.routes:
+                    if route.backend_id == identity:
+                        route.backend_id = backend.id
+    validate_bindings(core)
+    validate_proxy_usage([core], updates)
+    node['core_id'] = core.id
+    with DB:
+        for backend in updates.values():
+            DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', ('backends', backend.id, json.dumps(backend.model_dump())))
+        DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', ('cores', core.id, json.dumps(core.model_dump())))
+        DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', ('nodes', node_id, json.dumps(node)))
+        remaining_ids = {r['backend_id'] for c in all_objects('cores') for l in c['listeners'] for r in l['routes']}
+        for identity in previous_ids - remaining_ids:
+            DB.execute('DELETE FROM objects WHERE kind=? AND id=?', ('backends', identity))
+    changed()
+    event(f'Обновлены каналы узла {node["name"]}')
+    return {'core': core, 'backends': list(updates.values())}
+
+
 @app.put('/api/nodes/{identity}')
 async def save_node(identity: str, request: Request):
-    raw = await request.json()
+    return write_node(identity, await request.json())
+
+
+@locked
+def write_node(identity, raw):
+    if 'core_id' not in raw:
+        try:
+            raw['core_id'] = find('nodes', identity).get('core_id', '')
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            raw['core_id'] = ''
     if not raw.get('api_key'):
         raw['api_key'] = find('nodes', identity)['api_key']
     try:

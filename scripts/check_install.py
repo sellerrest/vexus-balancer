@@ -4,6 +4,7 @@ import http.cookiejar
 import json
 from pathlib import Path
 import ssl
+import socket
 import subprocess
 import sys
 import urllib.request
@@ -43,6 +44,37 @@ assert any(n['id'] == 'installed' for n in request('/api/state')['nodes'])
 with opener.open(panel, timeout=5) as response:
     assert b'<div id="root">' in response.read()
 print('Installed panel frontend, login, node certificate and panel-to-node HTTPS: OK')
+
+# Exercise the same atomic API as the GUI against a real installed Go process.
+# Route an ephemeral local port to the panel health endpoint, then remove it.
+state = request('/api/state')
+installed = next(n for n in state['nodes'] if n['id'] == 'installed')
+original = next((c for c in state['cores'] if c['id'] == installed['core_id']), None)
+previous_ids = {r['backend_id'] for l in original['listeners'] for r in l['routes']} if original else set()
+previous_pools = [b for b in state['backends'] if b['id'] in previous_ids]
+with socket.socket() as reservation:
+    reservation.bind(('127.0.0.1', 0))
+    channel_port = reservation.getsockname()[1]
+gui_pool = {'id': 'installed-gui-targets', 'name': 'Installed GUI targets',
+            'targets': [{'id': 'panel', 'address': f'127.0.0.1:{args.panel_port}'}]}
+gui_listener = {'id': 'installed-gui-channel', 'name': 'Installed GUI channel',
+                'bind': f'127.0.0.1:{channel_port}', 'mode': 'l4-port', 'protocol': 'tcp',
+                'routes': [{'backend_id': gui_pool['id']}]}
+saved = request('/api/node-routing/installed', {'original_core': original,
+                'original_backends': previous_pools,
+                'listeners': (original['listeners'] if original else []) + [gui_listener],
+                'backends': previous_pools + [gui_pool]}, 'PUT')
+status = request('/api/nodes/installed/check', {}, 'POST')
+assert status['online'] and not status.get('sync_error'), status
+with opener.open(f'http://127.0.0.1:{channel_port}/api/health', timeout=5) as response:
+    assert response.status == 200
+request('/api/node-routing/installed', {'original_core': saved['core'],
+        'original_backends': saved['backends'],
+        'listeners': [l for l in saved['core']['listeners'] if l['id'] != gui_listener['id']],
+        'backends': [b for b in saved['backends'] if b['id'] != gui_pool['id']]}, 'PUT')
+status = request('/api/nodes/installed/check', {}, 'POST')
+assert status['online'] and not status.get('sync_error'), status
+print('GUI API channel creation, actual TCP forwarding and channel removal: OK')
 
 if args.test_auth_repair:
     token_file = Path('/var/lib/vexus-node/api-token.txt')

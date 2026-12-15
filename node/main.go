@@ -591,7 +591,7 @@ func (e *Engine) status() map[string]any {
 	}
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
-	return map[string]any{"revision": snapshot.Config.Revision, "uptime": time.Since(e.started).Seconds(), "active": e.active.Load(), "total": e.total.Load(), "bytes_in": e.in.Load(), "bytes_out": e.out.Load(), "errors": e.errors.Load(), "listeners": len(snapshot.Groups), "targets": targets, "memory": memory.Alloc, "goroutines": runtime.NumGoroutine(), "version": "0.2.0"}
+	return map[string]any{"revision": snapshot.Config.Revision, "uptime": time.Since(e.started).Seconds(), "active": e.active.Load(), "total": e.total.Load(), "bytes_in": e.in.Load(), "bytes_out": e.out.Load(), "errors": e.errors.Load(), "listeners": len(snapshot.Groups), "targets": targets, "memory": memory.Alloc, "goroutines": runtime.NumGoroutine(), "version": "0.2.1"}
 }
 
 func bootstrap(dir, ip string, extraIPs ...string) (tls.Certificate, string, string, error) {

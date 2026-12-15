@@ -3,30 +3,8 @@ import { readFileSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 const screenshots = resolve("..", "screenshots");
 mkdirSync(screenshots, { recursive: true });
-
-test.afterEach(async ({ page }) => {
-  const response = await page.request.get("/api/state");
-  if (response.status() !== 200) return;
-  const state = await response.json();
-  for (const kind of ["cores", "backends"])
-    for (const item of state[kind]) {
-      if (["E2E temporary core", "E2E temporary pool"].includes(item.name))
-        await page.request.delete(`/api/${kind}/${item.id}`, {
-          headers: { "X-Vexus-Request": "panel" },
-        });
-    }
-});
-
-test("real local node, all pages, node certificate editor and mobile layout", async ({
-  page,
-}) => {
-  const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(e.message));
+async function login(page: any) {
   await page.goto("/");
-  await page.screenshot({
-    path: resolve(screenshots, "00-login.png"),
-    fullPage: true,
-  });
   await page
     .getByLabel("Пароль", { exact: true })
     .fill(
@@ -36,226 +14,231 @@ test("real local node, all pages, node certificate editor and mobile layout", as
   await expect(
     page.getByRole("heading", { name: "Панель управления" }),
   ).toBeVisible();
-  await expect(
-    page.getByText("Local node · 01", { exact: true }).first(),
-  ).toBeVisible();
+}
+
+test("three tabs, unified theme, node management and mobile layout", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await login(page);
+  await expect(page.locator("nav").getByRole("button")).toHaveCount(3);
+  await expect(page.locator("nav").getByText(/Бекенды|Ядра/)).toHaveCount(0);
   await page.screenshot({
-    path: resolve(screenshots, "01-dashboard.png"),
+    path: resolve(screenshots, "15-unified-dashboard.png"),
     fullPage: true,
   });
-  const tabs = [
-    ["Статистика", "02-statistics.png"],
-    ["Узлы", "03-nodes.png"],
-    ["Ядра (Правила)", "04-cores.png"],
-    ["Бекенды", "05-backends.png"],
-  ];
-  for (const [name, file] of tabs) {
+  for (const [name, file] of [
+    ["Статистика", "16-unified-statistics.png"],
+    ["Узлы", "17-unified-nodes.png"],
+  ]) {
     await page
       .locator("nav")
-      .getByRole("button", { name: new RegExp(name.replace(/[()]/g, "\\$&")) })
+      .getByRole("button", { name: new RegExp(name) })
       .click();
     await expect(
       page.getByRole("heading", { name, exact: true }),
     ).toBeVisible();
     await page.screenshot({ path: resolve(screenshots, file), fullPage: true });
   }
-  await page.locator("nav").getByRole("button", { name: /Узлы/ }).click();
   await page.getByRole("button", { name: "Настроить Local node · 01" }).click();
-  await expect(
-    page.getByRole("heading", { name: "Редактировать узел" }),
-  ).toBeVisible();
-  await expect(page.getByLabel("Сертификат узла · PEM")).toHaveValue(
+  const dialog = page.getByRole("dialog", { name: "Редактировать узел" });
+  await expect(dialog.getByLabel("Конфигурация ядра")).toHaveCount(0);
+  await expect(dialog.getByLabel("Сертификат узла · PEM")).toHaveValue(
     /BEGIN CERTIFICATE/,
   );
   await page.screenshot({
-    path: resolve(screenshots, "06-node-editor.png"),
-    fullPage: true,
+    path: resolve(screenshots, "18-unified-node-settings.png"),
   });
-  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "Редактировать узел" }),
-  ).not.toBeVisible();
-  await page.locator("nav").getByRole("button", { name: /Ядра/ }).click();
-  await page.getByRole("button", { name: "Настроить", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "Настроить ядро" }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: /HTTPS termination/ }).click();
-  await page.screenshot({
-    path: resolve(screenshots, "07-l7-tls-editor.png"),
-    fullPage: true,
-  });
-  await page.getByRole("button", { name: "Отмена", exact: true }).click();
+  await dialog.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await page.getByRole("button", { name: "Маршруты Local node · 01" }).click();
+  await expect(page.getByRole("dialog", { name: "Каналы узла" })).toBeVisible();
+  await page.screenshot({ path: resolve(screenshots, "19-node-channels.png") });
   await page
-    .locator("nav")
-    .getByRole("button", { name: /Бекенды/ })
+    .getByRole("button", { name: "Настройки канала HTTPS termination" })
     .click();
-  await page
-    .locator(".entity-card")
-    .filter({
-      has: page.getByRole("heading", { name: "Web upstreams", exact: true }),
-    })
-    .getByRole("button", { name: "Настроить", exact: true })
-    .click();
+  const settings = page.getByRole("dialog", { name: "Настройки канала" });
+  await expect(
+    settings.getByLabel("Путь к сертификату", { exact: true }),
+  ).not.toHaveValue("");
+  await expect(settings.getByLabel("Входящий ALPN")).toBeVisible();
   await page.screenshot({
-    path: resolve(screenshots, "08-backend-editor.png"),
-    fullPage: true,
+    path: resolve(screenshots, "20-channel-tls-settings.png"),
   });
-  await page.getByRole("button", { name: "Отмена", exact: true }).click();
+  await settings.getByRole("button", { name: "Отмена", exact: true }).click();
   await page
     .locator("nav")
     .getByRole("button", { name: "Главная", exact: true })
     .click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator(".sidebar")).not.toBeInViewport();
-  const dismiss = page.getByRole("button", { name: "Закрыть уведомление" });
-  if (await dismiss.isVisible()) await dismiss.click();
-  await expect(
-    page.getByRole("heading", { name: "Панель управления" }),
-  ).toBeVisible();
+  const toast = page.getByRole("button", { name: "Закрыть уведомление" });
+  if (await toast.isVisible()) await toast.click();
   expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(390);
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
   await page.screenshot({
-    path: resolve(screenshots, "09-mobile.png"),
+    path: resolve(screenshots, "21-unified-mobile.png"),
     fullPage: true,
-    animations: "disabled",
   });
   await page.getByRole("button", { name: "Открыть меню" }).click();
   await expect(page.locator(".sidebar")).toBeInViewport();
   expect(errors).toEqual([]);
 });
 
-test("create and delete a backend and a ruleset through real forms", async ({
+test("create an empty node and configure and delete its channel entirely through GUI", async ({
   page,
 }) => {
-  await page.goto("/");
-  await page
-    .getByLabel("Пароль", { exact: true })
-    .fill(
-      readFileSync(resolve("..", "data/admin-password.txt"), "utf8").trim(),
-    );
-  await page.getByRole("button", { name: "Войти в панель" }).click();
-  await expect(
-    page.getByRole("heading", { name: "Панель управления" }),
-  ).toBeVisible();
-  await page
-    .locator("nav")
-    .getByRole("button", { name: /Бекенды/ })
-    .click();
-  await page
-    .getByRole("button", { name: "Создать backend", exact: true })
-    .first()
-    .click();
-  await page.getByLabel("Название backend").fill("E2E temporary pool");
-  await page
-    .getByLabel("Адрес сервера", { exact: true })
-    .fill("127.0.0.1:18080");
-  await page.getByLabel("Алгоритм балансировки").selectOption("ip-hash");
-  await page.getByLabel("Период привязки IP, сек").fill("120");
-  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "E2E temporary pool", exact: true }),
-  ).toBeVisible();
-  await page.locator("nav").getByRole("button", { name: /Ядра/ }).click();
-  await page
-    .getByRole("button", { name: "Создать ядро", exact: true })
-    .first()
-    .click();
-  await page.getByLabel("Название конфигурации").fill("E2E temporary core");
-  await page
-    .getByRole("button", { name: "Создать слушатель", exact: true })
-    .click();
-  await page
-    .getByRole("combobox", { name: "Режим", exact: true })
-    .selectOption("l7-http");
-  await page.getByLabel("Название", { exact: true }).fill("Test HTTP");
-  await page
-    .getByRole("combobox", { name: "Backend", exact: true })
-    .selectOption({ label: "E2E temporary pool" });
-  await expect(page.getByLabel("Host", { exact: true })).toHaveCount(0);
-  await expect(
-    page.getByRole("combobox", { name: "HTTP-метод", exact: true }),
-  ).toHaveCount(0);
-  await page
-    .getByRole("combobox", { name: "Протокол backend", exact: true })
-    .selectOption("https");
-  await page
-    .getByRole("combobox", { name: /^ALPN backend/ })
-    .selectOption("h2");
-  await expect(
-    page.getByRole("switch", { name: "Проверять сертификат backend" }),
-  ).toHaveAttribute("aria-checked", "true");
-  await page
-    .getByRole("switch", { name: "Проверять сертификат backend" })
-    .click();
-  await page
-    .getByLabel("TLS SNI backend", { exact: false })
-    .fill("origin.example.com");
-  await page.getByLabel("Префикс пути", { exact: true }).fill("/ws");
-  await page.getByRole("button", { name: "Условие по заголовку" }).click();
-  await page.getByRole("textbox", { name: "Имя заголовка" }).fill("Referer");
-  await page
-    .getByRole("textbox", { name: "Значение заголовка" })
-    .fill("https://google.com/");
-  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "E2E temporary core", exact: true }),
-  ).toBeVisible();
-  const saved = await page.request.get("/api/state");
-  const core = (await saved.json()).cores.find(
-    (item: { name: string }) => item.name === "E2E temporary core",
+  await login(page);
+  const connection = JSON.parse(
+    readFileSync(resolve("..", "node/data/connection.json"), "utf8"),
   );
-  expect(core.listeners[0].routes[0]).toMatchObject({
-    scheme: "https",
-    alpn: "h2",
-    tls_verify: false,
-    tls_server_name: "origin.example.com",
-    path: "/ws",
-  });
-  expect(core.listeners[0].routes[0]).not.toHaveProperty("host");
-  expect(core.listeners[0].routes[0]).not.toHaveProperty("method");
-  await page
-    .locator(".entity-card")
-    .filter({
-      has: page.getByRole("heading", {
-        name: "E2E temporary core",
+  const headers = { "X-Vexus-Request": "panel" };
+  let nodeID = "";
+  let coreID = "";
+  try {
+    await page
+      .getByRole("button", { name: "Добавить узел", exact: true })
+      .first()
+      .click();
+    const node = page.getByRole("dialog", { name: "Добавить узел" });
+    await node
+      .getByLabel("Название узла", { exact: true })
+      .fill("E2E GUI node");
+    await node.getByLabel("IP-адрес узла", { exact: true }).fill("127.0.0.1");
+    await node.getByLabel("Порт HTTPS API", { exact: true }).fill("19944");
+    await node
+      .getByLabel("API-ключ", { exact: false })
+      .fill("e2e-disabled-node-no-real-key");
+    await node.getByLabel("Сертификат узла · PEM").fill(connection.certificate);
+    await node
+      .getByRole("switch", { name: "Автоматический опрос узла" })
+      .click();
+    await node.getByRole("button", { name: "Сохранить", exact: true }).click();
+    await expect(node).not.toBeVisible();
+    let state = await (await page.request.get("/api/state")).json();
+    nodeID = state.nodes.find((n: any) => n.name === "E2E GUI node").id;
+    expect(state.nodes.find((n: any) => n.id === nodeID).core_id).toBe("");
+    await page
+      .getByRole("button", { name: "Добавить канал", exact: true })
+      .click();
+    const form = page.getByRole("dialog", { name: "Новый канал" });
+    await form.getByLabel("Узел канала", { exact: true }).selectOption(nodeID);
+    await form
+      .getByLabel("Название канала", { exact: true })
+      .fill("E2E TLS channel");
+    await form
+      .getByLabel("Режим канала", { exact: true })
+      .selectOption("l7-http");
+    await form.getByLabel("Входящий порт", { exact: true }).fill("18098");
+    await form.getByLabel("Расшифровывать TLS", { exact: true }).check();
+    await form
+      .getByLabel("Путь к сертификату", { exact: true })
+      .fill(resolve("..", "node/data/api-cert.pem"));
+    await form
+      .getByLabel("Путь к приватному ключу", { exact: true })
+      .fill(resolve("..", "node/data/api-key.pem"));
+    await form
+      .getByLabel("Входящий ALPN", { exact: true })
+      .selectOption("both");
+    await form
+      .getByLabel("Первый домен SNI", { exact: true })
+      .fill("gui.vexus.test");
+    await form
+      .getByLabel("Адрес первой цели", { exact: true })
+      .fill("127.0.0.1");
+    await form.getByLabel("Порт первой цели", { exact: true }).fill("18080");
+    await page.screenshot({
+      path: resolve(screenshots, "22-create-channel.png"),
+    });
+    await form
+      .getByRole("button", { name: "Создать и настроить маршруты" })
+      .click();
+    const rules = page.getByRole("dialog", { name: "Домены и цели" });
+    await expect(rules).toBeVisible();
+    await rules
+      .getByText("HTTP, TLS и условия маршрута", { exact: false })
+      .click();
+    await rules
+      .getByRole("combobox", { name: "Протокол backend", exact: true })
+      .selectOption("https");
+    await rules
+      .getByRole("combobox", { name: "ALPN backend", exact: true })
+      .selectOption("h1");
+    await rules
+      .getByLabel("Проверять сертификат backend", { exact: true })
+      .uncheck();
+    await rules
+      .getByLabel("TLS SNI backend", { exact: true })
+      .fill("origin.vexus.test");
+    await rules.getByLabel("Префикс пути", { exact: true }).fill("/ws");
+    await rules.getByRole("button", { name: "Условие по заголовку" }).click();
+    await rules
+      .getByLabel("Заголовок 1", { exact: true })
+      .fill("X-Vexus-Location");
+    await rules.getByLabel("Значение заголовка 1", { exact: true }).fill("eu");
+    await rules.getByRole("button", { name: "Сохранить маршруты" }).click();
+    await expect(rules).not.toBeVisible();
+    state = await (await page.request.get("/api/state")).json();
+    coreID = state.nodes.find((n: any) => n.id === nodeID).core_id;
+    const saved = state.cores.find((c: any) => c.id === coreID).listeners[0];
+    expect(saved).toMatchObject({
+      name: "E2E TLS channel",
+      tls: true,
+      alpn: ["h2", "http/1.1"],
+    });
+    expect(saved.routes[0]).toMatchObject({
+      sni: "gui.vexus.test",
+      scheme: "https",
+      alpn: "h1",
+      tls_verify: false,
+      path: "/ws",
+      headers: { "X-Vexus-Location": "eu" },
+    });
+    await page.locator("nav").getByRole("button", { name: /Узлы/ }).click();
+    await page
+      .getByRole("button", { name: "Настроить E2E GUI node", exact: true })
+      .click();
+    await page
+      .getByRole("dialog", { name: "Редактировать узел" })
+      .getByRole("button", { name: "Сохранить", exact: true })
+      .click();
+    const managed = await (await page.request.get("/api/state")).json();
+    expect(managed.nodes.find((n: any) => n.id === nodeID).core_id).toBe(
+      coreID,
+    );
+    await page
+      .getByRole("button", { name: "Маршруты E2E GUI node", exact: true })
+      .click();
+    const manager = page.getByRole("dialog", { name: "Каналы узла" });
+    await manager
+      .getByRole("button", {
+        name: "Удалить канал E2E TLS channel",
         exact: true,
-      }),
-    })
-    .getByRole("button", { name: "Настроить", exact: true })
-    .click();
-  await page.getByRole("switch", { name: "Расшифровывать TLS-трафик" }).click();
-  await page
-    .getByRole("combobox", { name: /^ALPN клиента/ })
-    .selectOption("both");
-  await page
-    .getByLabel("Путь до сертификата (PEM)", { exact: true })
-    .fill("/etc/tls/fullchain.pem");
-  await page
-    .getByLabel("Путь до приватного ключа", { exact: true })
-    .fill("/etc/tls/privkey.pem");
-  await page.screenshot({
-    path: resolve(screenshots, "10-l7-http-https-alpn.png"),
-    fullPage: true,
-  });
-  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Удалить E2E temporary core", exact: true })
-    .click();
-  await page.getByRole("button", { name: "Удалить", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "E2E temporary core", exact: true }),
-  ).not.toBeVisible();
-  await page
-    .locator("nav")
-    .getByRole("button", { name: /Бекенды/ })
-    .click();
-  await page
-    .getByRole("button", { name: "Удалить E2E temporary pool", exact: true })
-    .click();
-  await page.getByRole("button", { name: "Удалить", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "E2E temporary pool", exact: true }),
-  ).not.toBeVisible();
+      })
+      .click();
+    await manager
+      .getByRole("button", { name: "Удалить канал", exact: true })
+      .click();
+    await expect(
+      manager.getByText("У узла пока нет каналов", { exact: true }),
+    ).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 740 });
+    expect(
+      await manager.evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+    ).toBe(true);
+  } finally {
+    if (nodeID)
+      await page.request.delete(`/api/nodes/${nodeID}?force=true`, { headers });
+    const state = await (await page.request.get("/api/state")).json();
+    for (const c of state.cores)
+      if (
+        (c.id === coreID || c.name === "E2E GUI node") &&
+        !state.nodes.some((n: any) => n.core_id === c.id)
+      )
+        await page.request.delete(`/api/cores/${c.id}`, { headers });
+  }
 });

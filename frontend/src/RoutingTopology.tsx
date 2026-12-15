@@ -5,6 +5,7 @@ import {
   Maximize2,
   Minimize2,
   Network,
+  Plus,
 } from "lucide-react";
 import type { State } from "./types";
 import {
@@ -27,9 +28,11 @@ type Mode = "Состояние" | "Онлайн" | "Трафик";
 export default function RoutingTopology({
   state,
   onEdit,
+  onAdd,
 }: {
   state: State;
   onEdit: (channel: Channel, route: number) => void;
+  onAdd: () => void;
 }) {
   const all = useMemo(() => channels(state), [state]);
   const [mode, setMode] = useState<Mode>("Состояние");
@@ -194,6 +197,15 @@ export default function RoutingTopology({
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          className="domain-save topology-add"
+          disabled={!state.nodes.length}
+          onClick={onAdd}
+        >
+          <Plus size={16} />
+          Добавить канал
+        </button>
         <div className="topology-legend">
           {Object.entries(healthLabel).map(([key, label]) => (
             <span key={key}>
@@ -233,8 +245,12 @@ export default function RoutingTopology({
       {!all.length ? (
         <div className="topology-empty">
           <GitBranch size={28} />
-          <strong>Здесь появится схема маршрутов</strong>
-          <span>Назначьте узлу ядро со слушателями и backend-пулами.</span>
+          <strong>Добавьте первый входящий канал</strong>
+          <span>
+            {state.nodes.length
+              ? "Нажмите «Добавить канал»: выберите узел, порт, режим и целевой сервер."
+              : "Сначала подключите узел. Затем добавьте порт и маршруты прямо на этой схеме."}
+          </span>
         </div>
       ) : (
         <div
@@ -297,7 +313,7 @@ export default function RoutingTopology({
                 >
                   <i className="topology-dot" />
                   <div>
-                    <strong>{row.channel.node.name}</strong>
+                    <strong title={row.channel.node.name}>{row.channel.listener.name}</strong>
                     <span>
                       {row.channel.node.address}:
                       {splitAddress(row.channel.listener.bind)[1]}

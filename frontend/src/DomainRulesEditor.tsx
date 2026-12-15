@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import type { Backend, Route, State, Target } from "./types";
+import { saveRouting } from "./routing";
 import {
   algorithmOptions,
   domainLabel,
@@ -27,12 +28,11 @@ type Draft = {
   route: Route;
   backend: Backend;
   original?: Backend;
-  isolate: boolean;
 };
 const uid = () => crypto.randomUUID();
 const newTarget = (): Target => ({
   id: uid(),
-  address: "127.0.0.1:443",
+  address: ":443",
   weight: 1,
   enabled: true,
   load_url: "",
@@ -79,7 +79,6 @@ export default function DomainRulesEditor({
         route: structuredClone(route),
         backend: structuredClone(backend),
         original: structuredClone(backend),
-        isolate: true,
       };
     }),
   );
@@ -131,10 +130,10 @@ export default function DomainRulesEditor({
         c.listeners.reduce(
           (s, l) => s + l.routes.filter((r) => r.backend_id === id).length,
           0,
-        ),
+        ) *
+          Math.max(1, state.nodes.filter((n) => n.core_id === c.id).length),
       0,
     );
-  const nodes = state.nodes.filter((n) => n.core_id === channel.core.id);
   const liveNode =
     state.nodes.find((n) => n.id === channel.node.id) || channel.node;
   const save = async () => {
@@ -145,7 +144,7 @@ export default function DomainRulesEditor({
       const routes = drafts.map((d) => {
         const backend = structuredClone(d.backend);
         const changed = JSON.stringify(backend) !== JSON.stringify(d.original);
-        if (d.original && changed && d.isolate && usage(d.original.id) > 1) {
+        if (d.original && changed && usage(d.original.id) > 1) {
           backend.id = uid();
           backend.name = domainLabel(d.route.sni).slice(0, 100);
         }
@@ -154,36 +153,20 @@ export default function DomainRulesEditor({
           JSON.stringify(updates.get(backend.id)) !== JSON.stringify(backend)
         )
           throw new Error(
-            "В двух карточках разные изменения общего пула. Включите отдельные копии или настройте пул во вкладке «Бекенды».",
+            "Не удалось разделить цели маршрутов. Закройте редактор и откройте его заново.",
           );
         updates.set(backend.id, backend);
         return { ...d.route, backend_id: backend.id };
       });
-      const ids = new Set(channel.listener.routes.map((r) => r.backend_id));
-      const response = await fetch(
-        `/api/domain-rules/${encodeURIComponent(channel.core.id)}/${encodeURIComponent(channel.listener.id)}`,
-        {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Vexus-Request": "panel",
-          },
-          body: JSON.stringify({
-            original_core: initial.core,
-            original_backends: initial.backends.filter((b) => ids.has(b.id)),
-            routes,
-            backends: [...updates.values()],
-          }),
-        },
+      await saveRouting(
+        channel.node,
+        initial.core,
+        initial.backends,
+        initial.core.listeners.map((l) =>
+          l.id === channel.listener.id ? { ...l, routes } : l,
+        ),
+        [...updates.values()],
       );
-      if (!response.ok) {
-        const result = await response.json();
-        throw new Error(
-          typeof result.detail === "string"
-            ? result.detail
-            : JSON.stringify(result.detail),
-        );
-      }
       onSaved();
       onClose();
     } catch (e) {
@@ -232,7 +215,7 @@ export default function DomainRulesEditor({
         <div className="domain-dialog-body">
           <div className="domain-scope">
             <span>
-              Ядро «{channel.core.name}» · узлов с этим ядром: {nodes.length}.
+              Узел «{liveNode.name}». Изменения затрагивают только этот узел.
               Порядок правил — сверху вниз.
             </span>
             <button
@@ -240,7 +223,7 @@ export default function DomainRulesEditor({
               onClick={() => {
                 if (dirty) {
                   setError(
-                    "Сохраните изменения или закройте редактор перед настройкой слушателя.",
+                    "Сохраните изменения или закройте редактор перед настройкой канала.",
                   );
                   return;
                 }
@@ -248,7 +231,7 @@ export default function DomainRulesEditor({
               }}
               disabled={busy}
             >
-              Настройки слушателя ↗
+              Настройки канала ↗
             </button>
           </div>
           <fieldset disabled={busy} className="domain-fieldset">
@@ -380,24 +363,10 @@ export default function DomainRulesEditor({
                     </label>
                   )}
                   {count > 1 && (
-                    <div className="domain-shared">
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={draft.isolate}
-                          onChange={(e) =>
-                            patch(draft.key, { isolate: e.target.checked })
-                          }
-                        />{" "}
-                        Отдельная копия пула при изменении целей или алгоритма
-                      </label>
-                      <small>
-                        Пул «{backend.name}» используется в {count} правилах.{" "}
-                        {draft.isolate
-                          ? "Другие правила сохранят свои цели."
-                          : "Изменения пула затронут все его правила."}
-                      </small>
-                    </div>
+                    <p className="domain-help">
+                      Эти цели используются и в других маршрутах. При изменении
+                      они будут автоматически разделены.
+                    </p>
                   )}
                   <h3>
                     Цели правила <span>{backend.targets.length}</span>
@@ -651,7 +620,6 @@ export default function DomainRulesEditor({
                       key: uid(),
                       route: newRoute(backend.id),
                       backend,
-                      isolate: true,
                     },
                   ]);
                   setDirty(true);
