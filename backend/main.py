@@ -23,7 +23,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
-from .access import Accounts, ChannelPolicy, PRINCIPAL, current, owner_only, validate_routes
+from .access import Accounts, ChannelPolicy, PRINCIPAL, current, owner_only, validate_routes, route_in_scope, permitted_pattern, dns_pattern
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.getenv('VEXUS_DATA_DIR', str(ROOT / 'data')))
@@ -237,7 +237,8 @@ def compile_config(node):
         if item['id'] in policies and item['mode'] == 'l7-http':
             policy = policies[item['id']]
             item['routes'] = [dict(r, allowed_alpn=policy.allowed_alpn,
-                alpn=policy.allowed_alpn[0] if r['alpn'] == 'auto' and len(policy.allowed_alpn) == 1 else r['alpn']) for r in item['routes']]
+                alpn=policy.allowed_alpn[0] if r['alpn'] == 'auto' and len(policy.allowed_alpn) == 1 else r['alpn'])
+                if route_in_scope(Route(**r), item['mode'], policy) else r for r in item['routes']]
         # Also normalize configurations saved before input normalization existed.
         item['cert_file'] = item['cert_file'].strip()
         item['key_file'] = item['key_file'].strip()
@@ -333,6 +334,7 @@ async def lifespan(app):
     wake = asyncio.Event()
     sync_locks.clear()
     migrate_channel_pools()
+    migrate_route_visibility()
     task = asyncio.create_task(poll())
     yield
     task.cancel()
@@ -803,10 +805,45 @@ def channel_backends(listener):
     return {identity: Backend(**find('backends', identity)) for identity in {r.backend_id for r in listener.routes}}
 
 
-def tenant_node_status(node, core, listener_ids):
+def scoped_listener(listener, grant):
+    policy = ChannelPolicy(**grant['policy'])
+    return listener.model_copy(deep=True, update={'routes': [r.model_copy(deep=True) for r in listener.routes if route_in_scope(r, listener.mode, policy)]})
+
+
+def routes_overlap(first, second):
+    def names(route):
+        return [dns_pattern(n) for n in re.split(r'[\s,;]+', route.sni) if n] or ['*']
+    if not any(permitted_pattern(a, b) or permitted_pattern(b, a) for a in names(first) for b in names(second)):
+        return False
+    if not (first.path.startswith(second.path) or second.path.startswith(first.path)):
+        return False
+    headers = {k.lower(): v for k, v in first.headers.items()}
+    return not any(k.lower() in headers and headers[k.lower()] != v for k, v in second.headers.items())
+
+
+@locked
+def migrate_route_visibility():
+    # Older samples could combine owner and customer routes on the same port.
+    DB.execute('CREATE TABLE IF NOT EXISTS schema_migrations(name TEXT PRIMARY KEY)')
+    if DB.execute('SELECT 1 FROM schema_migrations WHERE name=?', ('route-visibility-v1',)).fetchone():
+        return
+    with DB:
+        for grant in accounts.grants():
+            DB.execute('DELETE FROM tenant_samples WHERE generation=?', (grant['generation'],))
+            DB.execute('DELETE FROM tenant_events WHERE generation=?', (grant['generation'],))
+            DB.execute('UPDATE channel_access SET generation=? WHERE node_id=? AND listener_id=?', (secrets.token_hex(16), grant['node_id'], grant['listener_id']))
+        DB.execute('INSERT INTO schema_migrations VALUES(?)', ('route-visibility-v1',))
+
+
+def tenant_node_status(node, core, listener_ids, user_id):
     raw = statuses.get(node['id'], {})
-    own_ids = {r.backend_id for l in core.listeners if l.id in listener_ids for r in l.routes}
-    outside_ids = {r.backend_id for l in core.listeners if l.id not in listener_ids for r in l.routes}
+    grants = {g['listener_id']: g for g in accounts.grants(user_id, node_id=node['id'])}
+    own_ids, outside_ids = set(), set()
+    for listener in core.listeners:
+        grant = grants.get(listener.id) if listener.id in listener_ids else None
+        policy = ChannelPolicy(**grant['policy']) if grant else None
+        for route in listener.routes:
+            (own_ids if policy and route_in_scope(route, listener.mode, policy) else outside_ids).add(route.backend_id)
     status = {k: raw[k] for k in ['online', 'checked_at', 'latency_ms'] if k in raw}
     if raw.get('sync_error'):
         status['sync_error'] = 'Изменения ожидают применения. Обратитесь к владельцу.'
@@ -820,7 +857,9 @@ def tenant_node_status(node, core, listener_ids):
         status['targets'][key] = {k: target[k] for k in fields if k in target}
     expected = sum(len(find('backends', identity)['targets']) for identity in own_ids)
     targets = list(status['targets'].values())
-    if expected and len(targets) == expected:
+    if not expected:
+        status.update(active=0, total=0, bytes_in=0, bytes_out=0)
+    elif len(targets) == expected:
         for field in ['active', 'total', 'bytes_in', 'bytes_out']:
             if all(field in t for t in targets):
                 status[field] = sum(t[field] for t in targets)
@@ -848,10 +887,11 @@ def tenant_state(principal):
                 continue
             backends = channel_backends(listener)
             result['access'].append({**grant, 'revision': channel_revision(listener, backends, grant)})
-            safe = listener.model_dump()
+            delegated = scoped_listener(listener, grant)
+            safe = delegated.model_dump()
             safe.update(cert_file='', key_file='', cert_location='node')
             visible.append(safe)
-            for identity, backend in backends.items():
+            for identity, backend in channel_backends(delegated).items():
                 pool = backend.model_dump()
                 pool['name'] = listener.name
                 for target in pool['targets']:
@@ -862,7 +902,7 @@ def tenant_state(principal):
         safe_node = {k: node[k] for k in ['id', 'address', 'enabled'] if k in node}
         safe_node['name'] = 'Выданные каналы'
         safe_node['core_id'] = 'access-' + node_id
-        safe_node['status'] = tenant_node_status(node, core, {l['id'] for l in visible})
+        safe_node['status'] = tenant_node_status(node, core, {l['id'] for l in visible}, principal['id'])
         result['nodes'].append(safe_node)
         result['cores'].append({'id': safe_node['core_id'], 'name': 'Мои каналы', 'listeners': visible})
     result['backends'] = list(pools.values())
@@ -895,7 +935,7 @@ def sample_grants(node):
     for grant in accounts.grants(node_id=node['id']):
         if not any(l.id == grant['listener_id'] for l in core.listeners):
             continue
-        scoped = tenant_node_status(node, core, {grant['listener_id']})
+        scoped = tenant_node_status(node, core, {grant['listener_id']}, grant['user_id'])
         sample = {k: scoped[k] for k in ['online', 'active', 'total', 'bytes_in', 'bytes_out'] if k in scoped}
         DB.execute('INSERT INTO tenant_samples(ts,user_id,node_id,listener_id,generation,body) VALUES(?,?,?,?,?,?)',
           (time.time(), grant['user_id'], node['id'], grant['listener_id'], grant['generation'], json.dumps(sample)))
@@ -981,9 +1021,10 @@ def assign_channel(node_id: str, listener_id: str, item: GrantUpdate):
     node, core, listener = channel_record(node_id, listener_id)
     require_exclusive_binding(node_id, listener, core)
     require_policy_node(node_id, listener)
-    backends = channel_backends(listener)
+    delegated = scoped_listener(listener, {'policy': item.policy.model_dump()})
+    backends = channel_backends(delegated)
     try:
-        validate_routes(listener, backends, item.policy)
+        validate_routes(delegated, backends, item.policy)
     except (ValueError, HTTPException) as exc:
         detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
         raise HTTPException(422, 'Текущая конфигурация не соответствует политике: ' + detail) from exc
@@ -994,7 +1035,12 @@ def assign_channel(node_id: str, listener_id: str, item: GrantUpdate):
         private = backend.model_copy(deep=True)
         private.id = secrets.token_hex(16)
         cloned[identity] = private
+    normalized = iter(delegated.routes)
+    listener.routes = [next(normalized) if route_in_scope(r, listener.mode, item.policy) else r for r in listener.routes]
+    # Preserve the owner's relative rule order and only replace delegated pools.
     for route in listener.routes:
+        if not route_in_scope(route, listener.mode, item.policy):
+            continue
         route.backend_id = cloned[route.backend_id].id
     listeners = [listener if l.id == listener_id else l for l in core.listeners]
     original = Core(**find('cores', core.id))
@@ -1036,8 +1082,8 @@ def revoke_channel(node_id: str, listener_id: str):
 class TenantRoutesUpdate(BaseModel):
     model_config = {'extra': 'forbid'}
     revision: str = Field(min_length=64, max_length=64)
-    routes: list[Route] = Field(min_length=1, max_length=256)
-    backends: list[Backend] = Field(min_length=1, max_length=256)
+    routes: list[Route] = Field(max_length=256)
+    backends: list[Backend] = Field(max_length=256)
 
 
 @app.put('/api/channel-routes/{node_id}/{listener_id}')
@@ -1045,8 +1091,8 @@ class TenantRoutesUpdate(BaseModel):
 def tenant_save_routes(node_id: str, listener_id: str, item: TenantRoutesUpdate):
     grant = require_grant(node_id, listener_id)
     node, core, listener = channel_record(node_id, listener_id)
-    previous_pools = channel_backends(listener)
-    if item.revision != channel_revision(listener, previous_pools, grant):
+    previous_pools = channel_backends(scoped_listener(listener, grant))
+    if item.revision != channel_revision(listener, channel_backends(listener), grant):
         raise HTTPException(409, 'Настройки или ограничения изменились. Откройте канал заново.')
     pools = {b.id: b for b in item.backends}
     if len(pools) != len(item.backends) or set(pools) != {r.backend_id for r in item.routes}:
@@ -1065,8 +1111,15 @@ def tenant_save_routes(node_id: str, listener_id: str, item: TenantRoutesUpdate)
             target.load_url = previous.load_url if previous else ''
     policy = ChannelPolicy(**grant['policy'])
     try:
-        replacement = Listener(**{**listener.model_dump(), 'routes': [r.model_dump() for r in item.routes]})
+        replacement = listener.model_copy(deep=True, update={'routes': item.routes})
         validate_routes(replacement, pools, policy)
+        protected = [r for r in listener.routes if not route_in_scope(r, listener.mode, policy)]
+        if any(routes_overlap(r, private) for r in replacement.routes for private in protected):
+            raise HTTPException(422, 'Маршрут пересекается с зарезервированными условиями владельца. Уточните SNI, путь или заголовки.')
+        own = iter(replacement.routes)
+        merged = [next(own, None) if route_in_scope(r, listener.mode, policy) else r for r in listener.routes]
+        replacement.routes = [r for r in merged if r is not None] + list(own)
+        replacement = Listener(**replacement.model_dump())
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     original_ids = {r.backend_id for l in core.listeners for r in l.routes}
@@ -1077,7 +1130,8 @@ def tenant_save_routes(node_id: str, listener_id: str, item: TenantRoutesUpdate)
     used = {r.backend_id for l in listeners for r in l.routes}
     # Tenant pools may only be changed inside this channel; split legacy shared
     # pool identities before passing the complete internal snapshot to the writer.
-    outside = {r.backend_id for l in core.listeners if l.id != listener_id for r in l.routes}
+    outside = {r.backend_id for l in core.listeners for r in l.routes
+               if l.id != listener_id or not route_in_scope(r, listener.mode, policy)}
     for identity in list(pools):
         if identity in outside:
             backend = updates.pop(identity).model_copy(deep=True)
@@ -1085,7 +1139,7 @@ def tenant_save_routes(node_id: str, listener_id: str, item: TenantRoutesUpdate)
             updates[backend.id] = backend
             updates[identity] = Backend(**find('backends', identity))
             for route in replacement.routes:
-                if route.backend_id == identity:
+                if route.backend_id == identity and route_in_scope(route, listener.mode, policy):
                     route.backend_id = backend.id
     used = {r.backend_id for l in listeners for r in l.routes}
     save_node_routing(node_id, NodeRoutingUpdate(original_core=core, original_backends=originals,

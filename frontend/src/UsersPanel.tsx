@@ -609,14 +609,7 @@ function PolicyEditor({
             setId(e.target.value);
             const c = available.find((c) => c.id === e.target.value);
             if (c) {
-              const names = [
-                ...new Set(
-                  c.listener.routes
-                    .flatMap((r) => domains(r.sni))
-                    .filter((n) => n !== "*"),
-                ),
-              ];
-              setSNI(names.join("\n"));
+              setSNI("");
               set({
                 allow_no_sni: c.listener.mode === "l7-http" && !c.listener.tls,
               });
@@ -638,6 +631,10 @@ function PolicyEditor({
             <p>
               Маршруты, IP целей, веса и разрешённые алгоритмы. Входящий
               IP/порт, режим и сертификаты остаются под вашим управлением.
+            </p>
+            <p>
+              Клиент увидит только правила с разрешёнными SNI и условиями заголовков.
+              Ваши правила вне этого списка останутся скрытыми и сохранятся на том же порту.
             </p>
           </div>
           {channel.listener.mode !== "l4-port" && (

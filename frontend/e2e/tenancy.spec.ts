@@ -67,7 +67,10 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
         bind: "127.0.0.1:19081",
         mode: "l7-http",
         protocol: "tcp",
-        routes: [{ backend_id: poolA.id, headers: { "X-Tenant": "alpha" } }],
+        routes: [
+          { backend_id: poolA.id, headers: { "X-Tenant": "alpha" } },
+          { sni: "owner-private.example", backend_id: poolA.id, headers: { "X-Tenant": "owner-only" } },
+        ],
       },
       {
         id: second,
@@ -191,6 +194,9 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
     ).toHaveCount(0);
     const tenantState = await (await tenant.request.get("/api/state")).json();
     expect(JSON.stringify(tenantState)).not.toContain("E2E Other Port");
+    expect(JSON.stringify(tenantState)).not.toContain("owner-private.example");
+    expect(JSON.stringify(tenantState)).not.toContain("owner-only");
+    expect(tenantState.cores[0].listeners[0].routes).toHaveLength(1);
     expect(tenantState.system).toBeNull();
     expect("certificate" in tenantState.nodes[0]).toBe(false);
     expect(tenantState.nodes[0].name).toBe("Выданные каналы");
@@ -243,6 +249,25 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
     await rules.getByRole("button", { name: "Сохранить маршруты" }).click();
     await expect(rules).not.toBeVisible();
     const updated = await (await tenant.request.get("/api/state")).json();
+    const ownerAfterSave = await read();
+    const shared = ownerAfterSave.cores.flatMap((c: any) => c.listeners).find((l: any) => l.id === first);
+    expect(shared.routes).toHaveLength(2);
+    expect(shared.routes[1].sni).toBe("owner-private.example");
+    expect(shared.routes[1].headers["X-Tenant"]).toBe("owner-only");
+    const cleared = await tenant.request.put("/api/channel-routes/local-demo/" + first, {
+      headers, data: { revision: updated.access[0].revision, routes: [], backends: [] },
+    });
+    expect(cleared.status()).toBe(200);
+    await tenant.reload();
+    await ownGraph.locator(".topology-channel").click();
+    await expect(rules.getByText("У вас пока нет маршрутов на этом порту.", { exact: false })).toBeVisible();
+    await expect(rules.getByRole("button", { name: "Добавить домен", exact: true })).toBeVisible();
+    await rules.getByRole("button", { name: "Закрыть редактор доменов" }).click();
+    const emptyState = await (await tenant.request.get("/api/state")).json();
+    const restored = await tenant.request.put("/api/channel-routes/local-demo/" + first, {
+      headers, data: { revision: emptyState.access[0].revision, routes: updated.cores[0].listeners[0].routes, backends: updated.backends },
+    });
+    expect(restored.status()).toBe(200);
     const revokedAttempt = await tenant.request.put(
       "/api/channel-routes/local-demo/" + second,
       {

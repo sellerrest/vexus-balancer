@@ -252,7 +252,7 @@ export default function DomainRulesEditor({
         <div className="domain-dialog-body">
           <div className="domain-scope">
             <span>
-              {owner ? `Узел «${liveNode.name}». Изменения затрагивают только этот узел.` : "Изменения затрагивают только выданный вам канал."}
+              {owner ? `Узел «${liveNode.name}». Изменения затрагивают только этот узел.` : "Вы видите и меняете только свои маршруты внутри выданного канала."}
               Порядок правил — сверху вниз.
             </span>
             {owner && (
@@ -372,7 +372,7 @@ export default function DomainRulesEditor({
                         type="button"
                         className="topology-icon"
                         aria-label={`Удалить правило ${index + 1}`}
-                        disabled={drafts.length === 1}
+                        disabled={drafts.length === 1 && (owner || channel.listener.mode === "l4-port")}
                         onClick={() => {
                           setDrafts(drafts.filter((d) => d.key !== draft.key));
                           setDirty(true);
@@ -703,6 +703,9 @@ export default function DomainRulesEditor({
                 </section>
               );
             })}
+            {!drafts.length && (
+              <p className="domain-help">У вас пока нет маршрутов на этом порту. Нажмите «Добавить домен» и выберите разрешённый SNI.</p>
+            )}
             {channel.listener.mode !== "l4-port" &&
               (!policy || drafts.length < policy.max_routes) && (
                 <button

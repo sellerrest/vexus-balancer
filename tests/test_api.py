@@ -348,6 +348,91 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(self.b.get('/api/state').json()['cores'][0]['listeners'][0]['routes'][0]['sni'],'bob.example')
         self.assertEqual(self.a.put('/api/channel-routes/node/a',json=body).status_code,409)
 
+    def test_owner_routes_on_same_port_are_hidden_and_preserved(self):
+        from backend.main import find, sample_grants
+        import copy
+        private_pool={'id':'owner-secret','name':'OWNER_PRIVATE_POOL','targets':[{'id':'owner-target','address':'10.9.8.7:443'}]}
+        self.owner.put('/api/backends/owner-secret',json=private_pool).raise_for_status()
+        core=find('cores',find('nodes','node')['core_id'])
+        listener=next(l for l in core['listeners'] if l['id']=='a')
+        listener['routes'].insert(0,{'sni':'OWNER-PRIVATE.example','backend_id':'owner-secret'})
+        self.owner.put('/api/cores/'+core['id'],json=core).raise_for_status()
+        protected=copy.deepcopy(find('cores',core['id'])['listeners'][0]['routes'][0])
+        private_snapshot=copy.deepcopy(find('backends','owner-secret'))
+        self.statuses['node']['targets']['secret']={'backend_id':'owner-secret','target_id':'owner-target','address':'10.9.8.7:443','active':999999,'bytes_in':999999,'total':999999}
+        visible=self.a.get('/api/state');visible.raise_for_status()
+        for secret in ['owner-private.example','owner-secret','OWNER_PRIVATE_POOL','10.9.8.7','999999']:
+            self.assertNotIn(secret,visible.text)
+        sample_grants(find('nodes','node'))
+        self.assertNotIn('999999',self.a.get('/api/statistics').text)
+        malicious=self.payload(self.a);malicious['backends'][0]['id']='owner-secret';malicious['routes'][0]['backend_id']='owner-secret'
+        self.assertEqual(self.a.put('/api/channel-routes/node/a',json=malicious).status_code,422)
+        body=self.payload(self.a);body['routes'][0]['sni']='client.apps.example'
+        self.a.put('/api/channel-routes/node/a',json=body).raise_for_status()
+        actual=find('cores',core['id'])['listeners'][0]['routes']
+        self.assertEqual(actual[0],protected)
+        self.assertEqual(find('backends','owner-secret'),private_snapshot)
+        body=self.payload(self.a);body['routes']=[];body['backends']=[]
+        self.a.put('/api/channel-routes/node/a',json=body).raise_for_status()
+        self.assertEqual(find('cores',core['id'])['listeners'][0]['routes'],[protected])
+        state=self.a.get('/api/state').json()
+        self.assertEqual(state['cores'][0]['listeners'][0]['routes'],[])
+        self.assertEqual(state['backends'],[])
+        self.assertEqual(state['nodes'][0]['status']['active'],0)
+        new={'id':'first-client-target','name':'new','targets':[{'id':'target','address':'1.1.1.1:443'}]}
+        body=self.payload(self.a);body.update(routes=[{'sni':'alice.example','backend_id':new['id']}],backends=[new])
+        self.a.put('/api/channel-routes/node/a',json=body).raise_for_status()
+        self.assertEqual(find('cores',core['id'])['listeners'][0]['routes'][0],protected)
+
+    def test_grant_with_only_owner_rules_starts_with_empty_client_routes(self):
+        from backend.main import find
+        core=find('cores',find('nodes','node')['core_id'])
+        listener=next(l for l in core['listeners'] if l['id']=='a')
+        listener['routes'][0]['sni']='admin-only.example'
+        self.owner.put('/api/cores/'+core['id'],json=core).raise_for_status()
+        before=find('cores',core['id'])
+        self.owner.put('/api/access/node/a',json={'user_id':self.alice['id'],'policy':self.policy}).raise_for_status()
+        self.assertEqual(find('cores',core['id']),before)
+        state=self.a.get('/api/state').json()
+        self.assertEqual(state['cores'][0]['listeners'][0]['routes'],[])
+        self.assertEqual(state['backends'],[])
+        self.assertNotIn('admin-only.example',str(state))
+
+    def test_route_visibility_migration_discards_mixed_history_once(self):
+        from backend.main import migrate_route_visibility, accounts, all_objects
+        before=all_objects('cores')
+        grant=accounts.grant('node','a')
+        DB.execute('DELETE FROM schema_migrations WHERE name=?',('route-visibility-v1',))
+        DB.execute('INSERT INTO tenant_samples(ts,user_id,node_id,listener_id,generation,body) VALUES(?,?,?,?,?,?)',
+          (1,self.alice['id'],'node','a',grant['generation'],'{"active":999999}'))
+        DB.commit()
+        migrate_route_visibility()
+        refreshed=accounts.grant('node','a')
+        self.assertNotEqual(refreshed['generation'],grant['generation'])
+        self.assertEqual(DB.execute('SELECT count(*) FROM tenant_samples WHERE generation=?',(grant['generation'],)).fetchone()[0],0)
+        migrate_route_visibility()
+        self.assertEqual(accounts.grant('node','a'),refreshed)
+        self.assertEqual(all_objects('cores'),before)
+
+    def test_l7_policy_and_metrics_apply_only_to_client_routes(self):
+        from backend.main import find
+        self.owner.put('/api/backends/private-http',json={'name':'PRIVATE_HTTP','targets':[{'id':'private','address':'10.0.0.7:8080'}]}).raise_for_status()
+        core=find('cores',find('nodes','node')['core_id'])
+        listener=next(l for l in core['listeners'] if l['id']=='http')
+        listener['routes'][0]['sni']='client.example'
+        listener['routes'].append({'sni':'owner.example','headers':{'X-Private':'secret'},'backend_id':'private-http','alpn':'h1'})
+        self.owner.put('/api/cores/'+core['id'],json=core).raise_for_status()
+        policy={'allowed_sni':['client.example'],'headers':[{'name':'X-Customer','values':['alpha']}],'allowed_alpn':['h2']}
+        self.owner.put('/api/access/node/http',json={'user_id':self.alice['id'],'policy':policy}).raise_for_status()
+        state=self.a.get('/api/state')
+        self.assertNotIn('owner.example',state.text);self.assertNotIn('X-Private',state.text)
+        config=compile_config(find('nodes','node'))
+        http=next(l for l in config['listeners'] if l['id']=='http')
+        self.assertEqual(http['routes'][0]['allowed_alpn'],['h2'])
+        self.assertNotIn('allowed_alpn',http['routes'][1]);self.assertEqual(http['routes'][1]['alpn'],'h1')
+        self.a.put('/api/channel-routes/node/http',json=self.payload(self.a,'http')).raise_for_status()
+        self.assertEqual(find('cores',core['id'])['listeners'][2]['routes'][1]['backend_id'],'private-http')
+
     def test_headers_alpn_tls_and_target_policy_cannot_be_bypassed(self):
         policy={'allowed_sni':[],'allow_no_sni':True,'require_header':True,'headers':[{'name':'X-Customer','values':['alpha']}],
                 'allowed_alpn':['h1'],'allowed_schemes':['https'],'allow_private_targets':False}

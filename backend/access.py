@@ -93,6 +93,29 @@ class ChannelPolicy(BaseModel):
         return self
 
 
+def route_in_scope(route, mode, policy):
+    """Only explicitly delegated SNI/header conditions belong to this client."""
+    if mode == 'l4-port':
+        return True
+    try:
+        names = [dns_pattern(s) for s in re.split(r'[\s,;]+', route.sni.strip()) if s]
+    except ValueError:
+        return False
+    if not names and (mode == 'l4-sni' or not policy.allow_no_sni):
+        return False
+    if any(not any(permitted_pattern(name, allowed) for allowed in policy.allowed_sni) for name in names):
+        return False
+    if mode == 'l7-http':
+        if policy.require_header and (not route.headers or any(not v for v in route.headers.values())):
+            return False
+        headers = {h.name: h for h in policy.headers}
+        for name, value in route.headers.items():
+            permission = headers.get(name.lower())
+            if not permission or (not permission.any_value and value not in permission.values):
+                return False
+    return True
+
+
 def validate_routes(listener, backends, policy):
     if len(listener.routes) > policy.max_routes:
         raise HTTPException(422, f'Разрешено не более {policy.max_routes} маршрутов')
