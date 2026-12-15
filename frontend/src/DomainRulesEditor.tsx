@@ -235,7 +235,7 @@ export default function DomainRulesEditor({
             </span>
             <h2 id="domain-editor-title">Домены и цели</h2>
             <p>
-              {owner ? channel.node.name : channel.listener.name} · {channel.listener.bind} ·{" "}
+              {owner ? `${channel.node.name} · ${channel.listener.bind}` : channel.listener.name} ·{" "}
               {channel.listener.mode.toUpperCase()}
             </p>
           </div>

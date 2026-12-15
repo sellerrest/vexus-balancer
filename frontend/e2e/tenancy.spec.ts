@@ -189,6 +189,7 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
       name: "Схема маршрутизации",
     });
     await expect(ownGraph.locator(".topology-channel")).toHaveCount(1);
+    await expect(ownGraph.locator(".topology-channel div > span")).toHaveCount(0);
     await expect(
       ownGraph.getByRole("group", { name: "Цели E2E Other Port", exact: true }),
     ).toHaveCount(0);
@@ -217,6 +218,7 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
       .getByRole("button", { name: "Настроить Любой SNI", exact: true })
       .click();
     const rules = tenant.getByRole("dialog", { name: "Домены и цели" });
+    await expect(rules.locator(".domain-dialog-header")).not.toContainText("127.0.0.1:19081");
     await expect(
       rules.getByText("Ограничения канала", { exact: true }),
     ).toBeVisible();

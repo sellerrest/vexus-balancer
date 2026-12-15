@@ -336,10 +336,10 @@ export default function RoutingTopology({
                     <strong title={row.channel.node.name}>
                       {row.channel.listener.name}
                     </strong>
-                    <span>
+                    {state.auth.role === "owner" && <span>
                       {row.channel.node.address}:
                       {splitAddress(row.channel.listener.bind)[1]}
-                    </span>
+                    </span>}
                   </div>
                   <small>
                     {mode === "Онлайн"
