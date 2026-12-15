@@ -41,7 +41,7 @@ jobs:
       - name: Build release assets
         run: |
           npm ci --prefix frontend
-          python scripts/build_release.py --version v0.1.2
+          python scripts/build_release.py --version v0.2.0
       - name: Install real systemd services from release artifacts
         run: |
           # Reproduce restrictive directories left by an earlier install/root umask.

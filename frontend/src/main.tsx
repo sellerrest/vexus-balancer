@@ -46,6 +46,9 @@ import type {
 } from "./types";
 import "./style.css";
 import { aggregateSamples } from "./metrics";
+import RoutingTopology from "./RoutingTopology";
+import DomainRulesEditor from "./DomainRulesEditor";
+import type { Channel } from "./topology";
 
 const uid = () =>
   crypto.randomUUID?.() ||
@@ -56,6 +59,7 @@ const modes: Record<string, string> = {
   "l7-http": "L7 HTTP",
 };
 const algorithms: Record<string, string> = {
+  "first-alive": "Первая доступная",
   "round-robin": "Round-Robin",
   "least-ping": "Least-Ping",
   "least-load": "Least-Load",
@@ -893,12 +897,14 @@ function HeaderConditions({
 
 function CoreEditor({
   initial,
+  initialListener,
   backends,
   onClose,
   onSaved,
   notify,
 }: {
   initial: Core;
+  initialListener?: string;
   backends: Backend[];
   onClose: () => void;
   onSaved: () => void;
@@ -922,7 +928,12 @@ function CoreEditor({
     })),
   }));
   const [busy, setBusy] = useState(false);
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelected] = useState(
+    Math.max(
+      0,
+      initial.listeners.findIndex((l) => l.id === initialListener),
+    ),
+  );
   const l = c.listeners[selected];
   const setListener = (patch: Partial<Listener>) =>
     setC((p) => ({
@@ -1418,6 +1429,11 @@ function App() {
   const [editingNode, setEditingNode] = useState<Node | null>(null);
   const [editingBackend, setEditingBackend] = useState<Backend | null>(null);
   const [editingCore, setEditingCore] = useState<Core | null>(null);
+  const [editingDomains, setEditingDomains] = useState<{
+    channel: Channel;
+    route: number;
+  } | null>(null);
+  const [coreListener, setCoreListener] = useState<string>();
   const [remove, setRemove] = useState<{
     kind: string;
     id: string;
@@ -1587,7 +1603,7 @@ function App() {
           </div>
         </form>
         <span className="login-footer">
-          Vexus Balancer · Control plane v0.1.2
+          Vexus Balancer · Control plane v0.2.0
         </span>
       </div>
     );
@@ -1874,6 +1890,14 @@ function App() {
                     }
                   />
                 </div>
+                {page === "Главная" && (
+                  <RoutingTopology
+                    state={s}
+                    onEdit={(channel, route) =>
+                      setEditingDomains({ channel, route })
+                    }
+                  />
+                )}
                 <div className="overview-grid">
                   <section className="panel traffic-panel">
                     <div className="panel-head">
@@ -2445,7 +2469,7 @@ function App() {
             <footer className="page-footer">
               <span>
                 <Waves size={13} /> Vexus Balancer{" "}
-                <span className="muted">v0.1.2</span>
+                <span className="muted">v0.2.0</span>
               </span>
               <span>
                 <span className="status-dot" /> Панель подключена{" "}
@@ -2475,10 +2499,31 @@ function App() {
       {editingCore && (
         <CoreEditor
           initial={editingCore}
+          initialListener={coreListener}
           backends={s.backends}
-          onClose={() => setEditingCore(null)}
+          onClose={() => {
+            setEditingCore(null);
+            setCoreListener(undefined);
+          }}
           onSaved={() => void load()}
           notify={notify}
+        />
+      )}
+      {editingDomains && (
+        <DomainRulesEditor
+          state={s}
+          channel={editingDomains.channel}
+          selected={editingDomains.route}
+          onClose={() => setEditingDomains(null)}
+          onSaved={() => {
+            void load();
+            notify("Домены и цели сохранены");
+          }}
+          onSettings={() => {
+            setEditingCore(editingDomains.channel.core);
+            setCoreListener(editingDomains.channel.listener.id);
+            setEditingDomains(null);
+          }}
         />
       )}
       {remove && (

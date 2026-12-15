@@ -7,7 +7,7 @@ $pidFile = Join-Path $stateDir 'processes.json'
 if (Test-Path -LiteralPath $pidFile) {
     $running = @(Get-Content -LiteralPath $pidFile -Raw | ConvertFrom-Json | Where-Object {
         $candidate = Get-Process -Id $_.pid -ErrorAction SilentlyContinue
-        $candidate -and $candidate.StartTime.ToUniversalTime().ToString('o') -eq $_.started
+        $candidate -and $candidate.StartTime -and $candidate.StartTime.ToUniversalTime().ToString('o') -eq $_.started
     })
     if ($running.Count -gt 0) { throw 'Vexus processes are already running. Use stop.ps1 first.' }
 }

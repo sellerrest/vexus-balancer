@@ -90,9 +90,12 @@ class Target(BaseModel):
     weight: int = Field(default=1, ge=1, le=10000)
     enabled: bool = True
     load_url: str = ''
+    proxy_protocol: str = 'none'
 
     @model_validator(mode='after')
     def valid(self):
+        if self.proxy_protocol not in ['none', 'v1', 'v2']:
+            raise ValueError('PROXY protocol: none, v1 или v2')
         try:
             host, port = self.address.rsplit(':', 1)
             if not host or not 1 <= int(port) <= 65535:
@@ -113,7 +116,7 @@ class Backend(BaseModel):
 
     @model_validator(mode='after')
     def valid(self):
-        if self.algorithm not in ['round-robin', 'ip-hash', 'least-con', 'least-load', 'least-ping']:
+        if self.algorithm not in ['round-robin', 'ip-hash', 'least-con', 'least-load', 'least-ping', 'first-alive']:
             raise ValueError('Неизвестный алгоритм')
         if len({t.id for t in self.targets}) != len(self.targets):
             raise ValueError('ID исходящих должны быть уникальны')
@@ -132,6 +135,10 @@ class Route(BaseModel):
 
     @model_validator(mode='after')
     def valid(self):
+        names = [name.lower().rstrip('.') for name in re.split(r'[\s,;]+', self.sni.strip()) if name]
+        if any('/' in name or ':' in name or ('*' in name and name != '*' and not (name.startswith('*.') and name.count('*') == 1)) for name in names):
+            raise ValueError('SNI: укажите домены без схемы и порта; допустим *.example.com')
+        self.sni = ', '.join(dict.fromkeys(names))
         if self.scheme not in ['http', 'https']:
             raise ValueError('Протокол backend должен быть HTTP или HTTPS')
         if self.alpn not in ['auto', 'h1', 'h2']:
@@ -215,6 +222,7 @@ class Node(BaseModel):
         return self
 
 
+@locked
 def compile_config(node):
     core = Core(**find('cores', node['core_id'])).model_dump() if node['core_id'] else {'listeners': []}
     listeners = []
@@ -247,6 +255,9 @@ def require_node_features(config, version):
     parsed = tuple(map(int, match.groups())) if match else (0, 0, 0)
     if required and parsed < (0, 1, 2):
         raise ValueError('Обновите ноду до v0.1.2 или новее: выбран HTTPS backend или ALPN h1/h2')
+    if parsed < (0, 2, 0) and (any(b['algorithm'] == 'first-alive' or any(t.get('proxy_protocol', 'none') != 'none' for t in b['targets']) for b in config.get('backends', [])) or
+            any(len(re.split(r'[\s,;]+', r.get('sni', '').strip())) > 1 for l in config['listeners'] for r in l['routes'])):
+        raise ValueError('Обновите ноду до v0.2.0: несколько SNI, PROXY protocol или алгоритм «Первая доступная»')
 
 
 async def sync_node(node, force=False):
@@ -316,7 +327,7 @@ async def lifespan(app):
     LOOP = None
 
 
-app = FastAPI(title='Vexus Balancer', version='0.1.2', lifespan=lifespan)
+app = FastAPI(title='Vexus Balancer', version='0.2.0', lifespan=lifespan)
 
 
 @app.middleware('http')
@@ -404,6 +415,7 @@ def changed():
 @locked
 def save_backend(identity: str, item: Backend):
     item.id = identity
+    validate_proxy_usage([Core(**c) for c in all_objects('cores')], {identity: item})
     put('backends', item.model_dump())
     changed()
     return item
@@ -416,6 +428,7 @@ def save_core(identity: str, item: Core):
     for l in item.listeners:
         for r in l.routes:
             find('backends', r.backend_id)
+    validate_proxy_usage([item], {b['id']: Backend(**b) for b in all_objects('backends')})
     # Bind validation mirrors the node's grouping rules; node performs final socket/TLS checks.
     groups = {}
     for l in item.listeners:
@@ -427,6 +440,64 @@ def save_core(identity: str, item: Core):
     put('cores', item.model_dump())
     changed()
     return item
+
+
+def validate_proxy_usage(cores, backends):
+    for core in cores:
+        for listener in core.listeners:
+            for route in listener.routes:
+                backend = backends.get(route.backend_id)
+                if backend and any(t.proxy_protocol != 'none' for t in backend.targets) and (listener.protocol != 'tcp' or listener.mode == 'l7-http'):
+                    raise HTTPException(422, 'PROXY protocol доступен только для L4 TCP и L4 TCP SNI')
+
+
+class DomainRulesUpdate(BaseModel):
+    original_core: Core
+    original_backends: list[Backend]
+    routes: list[Route] = Field(min_length=1)
+    backends: list[Backend]
+
+
+@app.put('/api/domain-rules/{core_id}/{listener_id}')
+@locked
+def save_domain_rules(core_id: str, listener_id: str, item: DomainRulesUpdate):
+    # Validate everything before starting a single transaction. Pollers cannot see
+    # half of a rule update, and another editor cannot silently overwrite it.
+    current = Core(**find('cores', core_id))
+    if current != item.original_core:
+        raise HTTPException(409, 'Ядро изменилось. Закройте редактор и откройте его заново.')
+    listener = next((l for l in current.listeners if l.id == listener_id), None)
+    if listener is None:
+        raise HTTPException(404, 'Слушатель удалён')
+    originals = {b.id: b for b in item.original_backends}
+    referenced = {r.backend_id for r in listener.routes}
+    if set(originals) != referenced:
+        raise HTTPException(422, 'Передайте исходные backend-пулы всех правил слушателя')
+    for identity, original in originals.items():
+        if Backend(**find('backends', identity)) != original:
+            raise HTTPException(409, 'Backend изменился. Откройте редактор заново.')
+    updates = {b.id: b for b in item.backends}
+    if len(updates) != len(item.backends):
+        raise HTTPException(422, 'Повторяющийся ID backend')
+    existing = {b['id'] for b in all_objects('backends')}
+    for identity in updates:
+        if identity in existing and identity not in originals:
+            raise HTTPException(409, 'Этот ID backend уже занят')
+    if set(updates) != {r.backend_id for r in item.routes}:
+        raise HTTPException(422, 'Backend-пулы должны соответствовать маршрутам')
+    try:
+        replacement = Listener(**{**listener.model_dump(), 'routes': [r.model_dump() for r in item.routes]})
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    current.listeners = [replacement if l.id == listener_id else l for l in current.listeners]
+    validate_proxy_usage([current] + [Core(**c) for c in all_objects('cores') if c['id'] != current.id], updates)
+    with DB:
+        for backend in updates.values():
+            DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', ('backends', backend.id, json.dumps(backend.model_dump())))
+        DB.execute('INSERT OR REPLACE INTO objects VALUES(?,?,?)', ('cores', current.id, json.dumps(current.model_dump())))
+    changed()
+    event(f'Обновлены домены и цели слушателя {listener.name}')
+    return current
 
 
 @app.put('/api/nodes/{identity}')

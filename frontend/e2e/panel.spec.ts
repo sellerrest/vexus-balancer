@@ -37,7 +37,7 @@ test("real local node, all pages, node certificate editor and mobile layout", as
     page.getByRole("heading", { name: "Панель управления" }),
   ).toBeVisible();
   await expect(
-    page.getByText("Local node · 01", { exact: true }),
+    page.getByText("Local node · 01", { exact: true }).first(),
   ).toBeVisible();
   await page.screenshot({
     path: resolve(screenshots, "01-dashboard.png"),

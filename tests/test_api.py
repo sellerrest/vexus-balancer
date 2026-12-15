@@ -116,6 +116,66 @@ class PanelTests(unittest.TestCase):
         config['listeners'][0]['routes'][0]['scheme']='http'
         require_node_features(config,'0.1.0')
 
+    def domain_fixture(self):
+        self.login()
+        pool = {'name':'shared', 'targets':[{'id':'one','address':'127.0.0.1:8080'}]}
+        self.client.put('/api/backends/pool',json=pool).raise_for_status()
+        listener = {'id':'sni', 'name':'SNI', 'mode':'l4-sni', 'routes':[
+            {'sni':'first.test','backend_id':'pool'}, {'sni':'second.test','backend_id':'pool'}]}
+        self.client.put('/api/cores/core',json={'name':'test','listeners':[listener]}).raise_for_status()
+        state = self.client.get('/api/state').json()
+        core = state['cores'][0]
+        original = state['backends'][0]
+        import copy
+        return {'original_core':core,'original_backends':[original],
+                'routes':copy.deepcopy(core['listeners'][0]['routes']), 'backends':[copy.deepcopy(original)]}
+
+    def test_domain_rules_atomic_save_and_shared_pool_copy(self):
+        item = self.domain_fixture()
+        item['backends'].append({**item['backends'][0], 'id':'isolated','algorithm':'first-alive'})
+        item['routes'][0].update(sni='FIRST.test, alt.test\n*.example.com',backend_id='isolated')
+        result = self.client.put('/api/domain-rules/core/sni',json=item)
+        self.assertEqual(result.status_code,200,result.text)
+        state = self.client.get('/api/state').json()
+        self.assertEqual(state['cores'][0]['listeners'][0]['routes'][0]['sni'],'first.test, alt.test, *.example.com')
+        self.assertEqual(state['cores'][0]['listeners'][0]['routes'][1]['backend_id'],'pool')
+        pools = {b['id']:b for b in state['backends']}
+        self.assertEqual(pools['pool']['algorithm'],'round-robin')
+        self.assertEqual(pools['isolated']['algorithm'],'first-alive')
+        # A stale second editor must not overwrite the saved rules.
+        self.assertEqual(self.client.put('/api/domain-rules/core/sni',json=item).status_code,409)
+
+    def test_domain_rules_conflict_and_validation_write_nothing(self):
+        item = self.domain_fixture()
+        self.client.put('/api/backends/pool',json={**item['backends'][0],'name':'changed'}).raise_for_status()
+        item['routes'][0]['sni']='must-not-save.test'
+        self.assertEqual(self.client.put('/api/domain-rules/core/sni',json=item).status_code,409)
+        self.assertEqual(self.client.get('/api/state').json()['cores'][0],item['original_core'])
+        item = self.domain_fixture()
+        item['backends'][0]['algorithm']='first-alive'
+        item['routes'][0]['scheme']='https' # invalid on L4
+        self.assertEqual(self.client.put('/api/domain-rules/core/sni',json=item).status_code,422)
+        state = self.client.get('/api/state').json()
+        self.assertEqual(state['backends'][0]['algorithm'],'round-robin')
+        self.assertEqual(state['cores'][0],item['original_core'])
+
+    def test_proxy_protocol_validation_and_feature_gate(self):
+        item = self.domain_fixture()
+        item['backends'][0]['targets'][0]['proxy_protocol']='v2'
+        self.assertEqual(self.client.put('/api/domain-rules/core/sni',json=item).status_code,200)
+        config = compile_config({'core_id':'core'})
+        with self.assertRaises(ValueError):
+            require_node_features(config,'0.1.2')
+        require_node_features(config,'0.2.0')
+        listener = item['original_core']['listeners'][0]
+        listener['mode']='l7-http'
+        self.assertEqual(self.client.put('/api/cores/core',json=item['original_core']).status_code,422)
+        config['backends'][0]['targets'][0]['proxy_protocol']='none'
+        config['listeners'][0]['routes'][0]['sni']='first.test, second.test'
+        with self.assertRaises(ValueError):
+            require_node_features(config,'0.1.2')
+        require_node_features(config,'0.2.0')
+
 
 if __name__ == '__main__':
     unittest.main()

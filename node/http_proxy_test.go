@@ -80,7 +80,8 @@ func TestHTTPSBackendVerificationAndPoolIsolation(t *testing.T) {
 	if code != 502 {
 		t.Fatalf("self-signed certificate accepted without trust: %d", code)
 	}
-	trusted := e.upstreamTransport(config.Listeners[0].Routes[0], false)
+	state := e.state("pool", config.Backends[0].Targets[0])
+	trusted := e.upstreamTransport(config.Listeners[0].Routes[0], false, state)
 	roots := x509.NewCertPool()
 	roots.AddCert(upstream.Certificate())
 	trusted.TLSClientConfig.RootCAs = roots
@@ -90,7 +91,7 @@ func TestHTTPSBackendVerificationAndPoolIsolation(t *testing.T) {
 	}
 	config.Listeners[0].Routes[0].TLSServerName = "wrong.invalid"
 	apply(t, e, config)
-	e.upstreamTransport(config.Listeners[0].Routes[0], false).TLSClientConfig.RootCAs = roots
+	e.upstreamTransport(config.Listeners[0].Routes[0], false, state).TLSClientConfig.RootCAs = roots
 	code, _, _ = fetchBody(t, client, "http://"+bind+"/ws")
 	if code != 502 {
 		t.Fatal("incorrect TLS name accepted", code)

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -106,9 +108,19 @@ func (e *Engine) proxyTCP(c net.Conn, s *Snapshot, g *Group) {
 		return
 	}
 	defer upstream.Close()
+	if target.ProxyProtocol != "" && target.ProxyProtocol != "none" {
+		_ = upstream.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		err := writeProxyHeader(upstream, target.ProxyProtocol, c.RemoteAddr(), c.LocalAddr())
+		_ = upstream.SetWriteDeadline(time.Time{})
+		if err != nil {
+			e.errors.Add(1)
+			return
+		}
+	}
 	if len(initial) > 0 {
 		n, err := upstream.Write(initial)
 		e.in.Add(int64(n))
+		state.BytesIn.Add(int64(n))
 		if err != nil {
 			return
 		}
@@ -117,7 +129,7 @@ func (e *Engine) proxyTCP(c net.Conn, s *Snapshot, g *Group) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, err := copyStream(countedWriter{upstream, func(n int64) { e.in.Add(n) }}, c)
+		_, err := copyStream(countedWriter{upstream, func(n int64) { e.in.Add(n); state.BytesIn.Add(n) }}, c)
 		if v, ok := upstream.(*net.TCPConn); ok {
 			_ = v.CloseWrite()
 		}
@@ -128,7 +140,7 @@ func (e *Engine) proxyTCP(c net.Conn, s *Snapshot, g *Group) {
 	}()
 	go func() {
 		defer wg.Done()
-		_, err := copyStream(countedWriter{c, func(n int64) { e.out.Add(n) }}, upstream)
+		_, err := copyStream(countedWriter{c, func(n int64) { e.out.Add(n); state.BytesOut.Add(n) }}, upstream)
 		if v, ok := c.(*net.TCPConn); ok {
 			_ = v.CloseWrite()
 		}
@@ -138,6 +150,40 @@ func (e *Engine) proxyTCP(c net.Conn, s *Snapshot, g *Group) {
 		}
 	}()
 	wg.Wait()
+}
+
+// PROXY precedes the original TLS ClientHello, so the upstream receives the
+// client's address without terminating or changing its TLS session.
+func writeProxyHeader(w io.Writer, version string, source, destination net.Addr) error {
+	src, sourceOK := source.(*net.TCPAddr)
+	dst, destinationOK := destination.(*net.TCPAddr)
+	if !sourceOK || !destinationOK {
+		return errors.New("PROXY requires TCP addresses")
+	}
+	sourceIP, destinationIP := src.IP.To4(), dst.IP.To4()
+	family := byte(0x11)
+	network := "TCP4"
+	if sourceIP == nil || destinationIP == nil {
+		sourceIP, destinationIP = src.IP.To16(), dst.IP.To16()
+		family, network = 0x21, "TCP6"
+	}
+	if sourceIP == nil || destinationIP == nil {
+		return errors.New("invalid PROXY address")
+	}
+	if version == "v1" {
+		_, err := fmt.Fprintf(w, "PROXY %s %s %s %d %d\r\n", network, sourceIP, destinationIP, src.Port, dst.Port)
+		return err
+	}
+	if version != "v2" {
+		return errors.New("unknown PROXY protocol")
+	}
+	header := append([]byte("\r\n\r\n\x00\r\nQUIT\n"), 0x21, family, 0, byte(len(sourceIP)*2+4))
+	header = append(header, sourceIP...)
+	header = append(header, destinationIP...)
+	header = binary.BigEndian.AppendUint16(header, uint16(src.Port))
+	header = binary.BigEndian.AppendUint16(header, uint16(dst.Port))
+	_, err := io.Copy(w, bytes.NewReader(header))
+	return err
 }
 
 type udpSession struct {
@@ -211,6 +257,7 @@ func (e *Engine) serveUDP(b *binding) {
 						return
 					}
 					e.out.Add(int64(n))
+					session.state.BytesOut.Add(int64(n))
 				}
 			}(key, session)
 		}
@@ -221,6 +268,7 @@ func (e *Engine) serveUDP(b *binding) {
 			e.errors.Add(1)
 		}
 		e.in.Add(int64(written))
+		session.state.BytesIn.Add(int64(written))
 	}
 }
 
@@ -250,6 +298,7 @@ type pinnedRoute struct {
 type transportKey struct {
 	scheme, alpn, serverName string
 	insecure                 bool
+	target                   *targetState
 }
 
 func isWebSocket(r *http.Request) bool {
@@ -263,7 +312,7 @@ func isWebSocket(r *http.Request) bool {
 	}
 	return false
 }
-func (e *Engine) upstreamTransport(route Route, websocket bool) *http.Transport {
+func (e *Engine) upstreamTransport(route Route, websocket bool, target *targetState) *http.Transport {
 	scheme, alpn := route.Scheme, route.ALPN
 	if scheme == "" {
 		scheme = "http"
@@ -274,10 +323,10 @@ func (e *Engine) upstreamTransport(route Route, websocket bool) *http.Transport 
 	if websocket {
 		alpn = "h1"
 	}
-	if scheme == "http" && alpn != "h2" {
+	if scheme == "http" && alpn != "h2" && target == nil {
 		return e.transport
 	}
-	key := transportKey{scheme: scheme, alpn: alpn}
+	key := transportKey{scheme: scheme, alpn: alpn, target: target}
 	if scheme == "https" {
 		key.serverName = route.TLSServerName
 		key.insecure = route.TLSVerify != nil && !*route.TLSVerify
@@ -286,6 +335,21 @@ func (e *Engine) upstreamTransport(route Route, websocket bool) *http.Transport 
 		return value.(*http.Transport)
 	}
 	transport := e.transport.Clone()
+	if target != nil {
+		dial := transport.DialContext
+		if dial == nil {
+			dial = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		}
+		transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			// Meter below upstream TLS; pools are isolated per target so an idle
+			// connection cannot attribute another pool's traffic to this one.
+			return &meteredConn{conn, &target.BytesOut, &target.BytesIn}, nil
+		}
+	}
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(alpn != "h2")
 	protocols.SetHTTP2(scheme == "https" && alpn != "h1")
@@ -351,7 +415,7 @@ func (e *Engine) serveHTTP(b *binding) {
 			scheme = "http"
 		}
 		address := target.Address
-		proxy := httputil.ReverseProxy{Transport: e.upstreamTransport(route, isWebSocket(r)), FlushInterval: -1,
+		proxy := httputil.ReverseProxy{Transport: e.upstreamTransport(route, isWebSocket(r), state), FlushInterval: -1,
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.Out.URL.Scheme = scheme
 				pr.Out.URL.Host = address

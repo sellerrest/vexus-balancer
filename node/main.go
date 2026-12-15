@@ -30,11 +30,12 @@ import (
 )
 
 type Target struct {
-	ID      string `json:"id"`
-	Address string `json:"address"`
-	Weight  int    `json:"weight"`
-	Enabled bool   `json:"enabled"`
-	LoadURL string `json:"load_url"`
+	ID            string `json:"id"`
+	Address       string `json:"address"`
+	Weight        int    `json:"weight"`
+	Enabled       bool   `json:"enabled"`
+	LoadURL       string `json:"load_url"`
+	ProxyProtocol string `json:"proxy_protocol,omitempty"`
 }
 type Backend struct {
 	ID        string   `json:"id"`
@@ -90,6 +91,8 @@ type Snapshot struct {
 type targetState struct {
 	Active    atomic.Int64
 	Total     atomic.Int64
+	BytesIn   atomic.Int64
+	BytesOut  atomic.Int64
 	mu        sync.RWMutex
 	Healthy   bool
 	Ping      float64
@@ -151,7 +154,7 @@ func validate(c Config) (*Snapshot, error) {
 			return nil, errors.New("duplicate backend ID")
 		}
 		switch b.Algorithm {
-		case "round-robin", "least-con", "least-load", "least-ping", "ip-hash":
+		case "round-robin", "least-con", "least-load", "least-ping", "ip-hash", "first-alive":
 		default:
 			return nil, errors.New("unknown algorithm")
 		}
@@ -160,6 +163,9 @@ func validate(c Config) (*Snapshot, error) {
 		}
 		ids := map[string]bool{}
 		for _, t := range b.Targets {
+			if t.ProxyProtocol != "" && t.ProxyProtocol != "none" && t.ProxyProtocol != "v1" && t.ProxyProtocol != "v2" {
+				return nil, errors.New("unknown PROXY protocol")
+			}
 			if _, _, err := net.SplitHostPort(t.Address); err != nil {
 				return nil, err
 			}
@@ -225,6 +231,11 @@ func validate(c Config) (*Snapshot, error) {
 		for _, r := range l.Routes {
 			if _, ok := s.Backends[r.BackendID]; !ok {
 				return nil, fmt.Errorf("backend %s missing", r.BackendID)
+			}
+			for _, target := range s.Backends[r.BackendID].Targets {
+				if target.ProxyProtocol != "" && target.ProxyProtocol != "none" && (l.Protocol != "tcp" || l.Mode == "l7-http") {
+					return nil, errors.New("PROXY protocol requires L4 TCP")
+				}
 			}
 		}
 		key := bindingKey(l)
@@ -352,6 +363,15 @@ func clientIP(remote string) string {
 	return remote
 }
 func matchesName(pattern, value string) bool {
+	if strings.ContainsAny(pattern, ",; \n\r\t") {
+		parts := strings.FieldsFunc(pattern, func(r rune) bool { return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\r' || r == '\t' })
+		for _, part := range parts {
+			if matchesName(part, value) {
+				return true
+			}
+		}
+		return len(parts) == 0
+	}
 	pattern = strings.ToLower(strings.TrimSuffix(pattern, "."))
 	value = strings.ToLower(strings.TrimSuffix(value, "."))
 	if pattern == "" || pattern == "*" {
@@ -437,6 +457,10 @@ func (e *Engine) choose(s *Snapshot, id, ip, proto string) (Target, *targetState
 		}
 	}
 	switch b.Algorithm {
+	case "first-alive":
+		// Candidates retain configured order; healthy standbys take over only
+		// when every target before them is unavailable.
+		index = 0
 	case "round-robin", "ip-hash":
 		var n uint64
 		if b.Algorithm == "ip-hash" {
@@ -561,13 +585,13 @@ func (e *Engine) status() map[string]any {
 		for _, t := range b.Targets {
 			st := e.state(id, t)
 			st.mu.RLock()
-			targets[stateKey(id, t)] = map[string]any{"backend_id": id, "target_id": t.ID, "address": t.Address, "active": st.Active.Load(), "total": st.Total.Load(), "healthy": st.Healthy, "probed": st.Probed, "ping_ms": st.Ping, "load": st.Load, "load_valid": st.LoadValid}
+			targets[stateKey(id, t)] = map[string]any{"backend_id": id, "target_id": t.ID, "address": t.Address, "active": st.Active.Load(), "total": st.Total.Load(), "bytes_in": st.BytesIn.Load(), "bytes_out": st.BytesOut.Load(), "healthy": st.Healthy, "probed": st.Probed, "ping_ms": st.Ping, "load": st.Load, "load_valid": st.LoadValid}
 			st.mu.RUnlock()
 		}
 	}
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
-	return map[string]any{"revision": snapshot.Config.Revision, "uptime": time.Since(e.started).Seconds(), "active": e.active.Load(), "total": e.total.Load(), "bytes_in": e.in.Load(), "bytes_out": e.out.Load(), "errors": e.errors.Load(), "listeners": len(snapshot.Groups), "targets": targets, "memory": memory.Alloc, "goroutines": runtime.NumGoroutine(), "version": "0.1.2"}
+	return map[string]any{"revision": snapshot.Config.Revision, "uptime": time.Since(e.started).Seconds(), "active": e.active.Load(), "total": e.total.Load(), "bytes_in": e.in.Load(), "bytes_out": e.out.Load(), "errors": e.errors.Load(), "listeners": len(snapshot.Groups), "targets": targets, "memory": memory.Alloc, "goroutines": runtime.NumGoroutine(), "version": "0.2.0"}
 }
 
 func bootstrap(dir, ip string, extraIPs ...string) (tls.Certificate, string, string, error) {

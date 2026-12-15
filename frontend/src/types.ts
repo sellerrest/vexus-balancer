@@ -4,6 +4,7 @@ export type Target = {
   weight: number;
   enabled: boolean;
   load_url: string;
+  proxy_protocol?: "none" | "v1" | "v2";
 };
 export type Backend = {
   id: string;
@@ -37,6 +38,8 @@ export type Listener = {
 };
 export type Core = { id: string; name: string; listeners: Listener[] };
 export type TargetStatus = {
+  bytes_in?: number;
+  bytes_out?: number;
   backend_id: string;
   target_id: string;
   address: string;
