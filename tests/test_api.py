@@ -116,6 +116,23 @@ class PanelTests(unittest.TestCase):
         config['listeners'][0]['routes'][0]['scheme']='http'
         require_node_features(config,'0.1.0')
 
+    def test_legacy_shared_pools_migrate_per_channel_idempotently(self):
+        from backend.main import migrate_channel_pools, find
+        self.login()
+        self.client.put('/api/backends/shared',json={'name':'shared','targets':[{'id':'t','address':'127.0.0.1:8080'}]}).raise_for_status()
+        listeners=[{'id':str(port),'name':str(port),'bind':'0.0.0.0:'+str(port),'routes':[{'backend_id':'shared'}]} for port in [1080,1090]]
+        self.client.put('/api/cores/legacy',json={'name':'legacy','listeners':listeners}).raise_for_status()
+        put('nodes',{'id':'legacy-node','name':'legacy','core_id':'legacy','enabled':False})
+        migrate_channel_pools()
+        node=find('nodes','legacy-node');core=find('cores',node['core_id'])
+        pool_ids=[l['routes'][0]['backend_id'] for l in core['listeners']]
+        self.assertEqual(len(set(pool_ids)),2)
+        self.assertNotIn('shared',pool_ids)
+        self.assertEqual([find('backends',identity)['targets'][0]['address'] for identity in pool_ids],['127.0.0.1:8080']*2)
+        migrate_channel_pools()
+        self.assertEqual(find('nodes','legacy-node'),node)
+        self.assertEqual(find('cores',node['core_id']),core)
+
     def domain_fixture(self):
         self.login()
         pool = {'name':'shared', 'targets':[{'id':'one','address':'127.0.0.1:8080'}]}
@@ -221,6 +238,190 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(find('cores',saved['core']['id'])['listeners'],[])
         self.assertNotIn('new-targets',[b['id'] for b in self.client.get('/api/state').json()['backends']])
 
+
+
+class TenantTests(unittest.TestCase):
+    def setUp(self):
+        from backend.main import statuses, SESSIONS, LOGIN_FAILURES
+        self.statuses = statuses
+        statuses.clear(); SESSIONS.clear(); LOGIN_FAILURES.clear()
+        with DB_LOCK:
+            for table in ['objects','users','channel_access','tenant_samples','tenant_events','events']:
+                DB.execute('DELETE FROM '+table)
+            DB.commit()
+        self.owner = TestClient(app)
+        self.owner.__enter__()
+        self.owner.headers['X-Vexus-Request']='panel'
+        self.owner.post('/api/login',json={'username':'admin','password':(DATA/'admin-password.txt').read_text()}).raise_for_status()
+        self.alice=self.owner.post('/api/users',json={'username':'alice-client'}).json()
+        self.bob=self.owner.post('/api/users',json={'username':'bob-client'}).json()
+        pool={'name':'PRIVATE_POOL_NAME','targets':[{'id':'target','address':'8.8.8.8:443','load_url':'http://secret:password@127.0.0.1/load'}]}
+        self.owner.put('/api/backends/pool',json=pool).raise_for_status()
+        core={'name':'internal configuration','listeners':[
+            {'id':'a','name':'Channel A','bind':'0.0.0.0:1080','mode':'l4-sni','routes':[{'sni':'alice.example','backend_id':'pool'}]},
+            {'id':'b','name':'Channel B','bind':'0.0.0.0:1090','mode':'l4-sni','routes':[{'sni':'bob.example','backend_id':'pool'}]},
+            {'id':'http','name':'HTTP channel','bind':'0.0.0.0:2080','mode':'l7-http','cert_file':'/root/PRIVATE_CERT','key_file':'/root/PRIVATE_KEY','routes':[{'headers':{'X-Customer':'alpha'},'backend_id':'pool'}]}]}
+        self.owner.put('/api/cores/core',json=core).raise_for_status()
+        put('nodes',{'id':'node','name':'Gateway','address':'192.0.2.10','port':9443,'certificate':'PRIVATE_CERTIFICATE',
+                     'api_key':'PRIVATE_API_KEY','interval':5,'timeout':10,'enabled':False,'core_id':'core'})
+        self.statuses['node']={'online':True,'version':'0.3.0','active':9999,'bytes_in':999999,'bytes_out':999999,
+          'memory':987654,'sync_error':'PRIVATE_CERT_PATH_FROM_OTHER_CUSTOMER','targets':{}}
+        self.policy={'allowed_sni':['alice.example','*.apps.example'],'allowed_alpn':['h1']}
+        self.owner.put('/api/access/node/a',json={'user_id':self.alice['id'],'policy':self.policy}).raise_for_status()
+        self.owner.put('/api/access/node/b',json={'user_id':self.bob['id'],'policy':{'allowed_sni':['bob.example']}}).raise_for_status()
+        self.a=self.client(self.alice);self.b=self.client(self.bob)
+
+    def tearDown(self):
+        self.a.close();self.b.close()
+        self.owner.__exit__(None,None,None)
+
+    def client(self, user):
+        client=TestClient(app);client.headers['X-Vexus-Request']='panel'
+        client.post('/api/login',json={'username':user['username'],'password':user['password']}).raise_for_status()
+        return client
+
+    def payload(self, client, listener_id='a'):
+        import copy
+        state=client.get('/api/state').json()
+        listener=next(l for c in state['cores'] for l in c['listeners'] if l['id']==listener_id)
+        grant=next(g for g in state['access'] if g['listener_id']==listener_id)
+        ids={r['backend_id'] for r in listener['routes']}
+        return copy.deepcopy({'revision':grant['revision'],'routes':listener['routes'],'backends':[b for b in state['backends'] if b['id'] in ids]})
+
+    def test_isolated_state_and_metrics_without_secrets_or_other_channels(self):
+        from backend.main import find
+        core=find('cores',find('nodes','node')['core_id'])
+        for listener in core['listeners']:
+            for route in listener['routes']:
+                pool=find('backends',route['backend_id'])
+                for target in pool['targets']:
+                    key=pool['id']+'|'+target['id']+'|'+target['address']
+                    self.statuses['node']['targets'][key]={'backend_id':pool['id'],'target_id':target['id'],'address':target['address'],
+                        'healthy':True,'probed':True,'ping_ms':1,'active':10 if listener['id']=='a' else 777,'total':20,'bytes_in':50,'bytes_out':100}
+        response=self.a.get('/api/state');response.raise_for_status();state=response.json()
+        self.assertEqual(state['auth']['role'],'tenant')
+        self.assertIsNone(state['system'])
+        self.assertEqual([l['id'] for c in state['cores'] for l in c['listeners']],['a'])
+        self.assertEqual(state['nodes'][0]['status']['active'],10)
+        self.assertNotIn('port',state['nodes'][0]);self.assertNotIn('certificate',state['nodes'][0])
+        for sentinel in ['bob.example','PRIVATE_API_KEY','PRIVATE_CERTIFICATE','PRIVATE_CERT_PATH','PRIVATE_POOL_NAME','secret:password','PRIVATE_KEY']:
+            self.assertNotIn(sentinel,response.text)
+        self.assertEqual(len(state['backends']),1)
+        self.assertNotEqual(state['backends'][0]['id'],self.b.get('/api/state').json()['backends'][0]['id'])
+        self.assertNotIn('memory',state['nodes'][0]['status'])
+
+    def test_direct_api_calls_cannot_change_other_tenants_or_owner_settings(self):
+        body=self.payload(self.a)
+        for path in ['/api/nodes/node','/api/cores/core','/api/backends/pool','/api/node-routing/node','/api/users/test']:
+            self.assertEqual(self.a.put(path,json={}).status_code,403,path)
+        for path in ['/api/users','/api/access/node/a']:
+            self.assertEqual(self.a.get(path).status_code,403,path)
+        self.assertEqual(self.a.put('/api/channel-routes/node/b',json=body).status_code,404)
+        self.assertEqual(self.a.delete('/api/users/'+self.bob['id']).status_code,403)
+        self.assertEqual(self.a.post('/api/nodes/node/check').status_code,403)
+        self.assertEqual(self.a.get('/api/statistics?node_id=hidden-node').status_code,404)
+        body['listeners']=[]
+        self.assertEqual(self.a.put('/api/channel-routes/node/a',json=body).status_code,422)
+
+    def test_sni_policy_subset_and_atomic_save(self):
+        body=self.payload(self.a)
+        for name in ['*','','*.example','bad.example','alice.example, bad.example','alice.example.evil','*.apps.example.evil']:
+            body['routes'][0]['sni']=name
+            response=self.a.put('/api/channel-routes/node/a',json=body)
+            self.assertEqual(response.status_code,422,(name,response.text))
+        body['routes'][0]['sni']='api.apps.example, *.sub.apps.example'
+        response=self.a.put('/api/channel-routes/node/a',json=body)
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(self.b.get('/api/state').json()['cores'][0]['listeners'][0]['routes'][0]['sni'],'bob.example')
+        self.assertEqual(self.a.put('/api/channel-routes/node/a',json=body).status_code,409)
+
+    def test_headers_alpn_tls_and_target_policy_cannot_be_bypassed(self):
+        policy={'allowed_sni':[],'allow_no_sni':True,'require_header':True,'headers':[{'name':'X-Customer','values':['alpha']}],
+                'allowed_alpn':['h1'],'allowed_schemes':['https'],'allow_private_targets':False}
+        from backend.main import find
+        core=find('cores',find('nodes','node')['core_id'])
+        listener=next(l for l in core['listeners'] if l['id']=='http')
+        listener['routes'][0]['scheme']='https'
+        self.owner.put('/api/cores/'+core['id'],json=core).raise_for_status()
+        self.owner.put('/api/access/node/http',json={'user_id':self.alice['id'],'policy':policy}).raise_for_status()
+        baseline=self.payload(self.a,'http')
+        import copy
+        mutations=[('headers',{}),('headers',{'X-Customer':'beta'}),('headers',{'Referer':'alpha'}),
+                   ('headers',{'X-Customer':'alpha','x-customer':'alpha'}),('headers',{'X-Customer':''}),
+                   ('alpn','h2'),('tls_verify',False),('scheme','http'),('sni','*')]
+        for field,value in mutations:
+            body=copy.deepcopy(baseline);body['routes'][0][field]=value
+            self.assertEqual(self.a.put('/api/channel-routes/node/http',json=body).status_code,422,(field,value))
+        for address in ['127.0.0.1:8080','169.254.169.254:80','internal.example:80','224.0.0.1:80']:
+            body=copy.deepcopy(baseline);body['backends'][0]['targets'][0]['address']=address
+            self.assertEqual(self.a.put('/api/channel-routes/node/http',json=body).status_code,422,address)
+        body=copy.deepcopy(baseline);body['backends'][0]['targets'][0]['load_url']='http://127.0.0.1/private'
+        self.assertEqual(self.a.put('/api/channel-routes/node/http',json=body).status_code,422)
+        baseline['routes'][0]['alpn']='auto'
+        self.assertEqual(self.a.put('/api/channel-routes/node/http',json=baseline).status_code,200)
+        self.assertEqual(self.payload(self.a,'http')['routes'][0]['alpn'],'h1')
+        config=compile_config(find('nodes','node'))
+        with self.assertRaises(ValueError):require_node_features(config,'0.2.1')
+        require_node_features(config,'0.3.0')
+
+    def test_reset_disable_delete_and_reassignment_revoke_access(self):
+        reset=self.owner.post('/api/users/'+self.alice['id']+'/reset-password').json()
+        self.assertEqual(self.a.get('/api/state').status_code,401)
+        refreshed=self.client(reset)
+        self.owner.put('/api/users/'+self.alice['id'],json={'enabled':False}).raise_for_status()
+        self.assertEqual(refreshed.get('/api/state').status_code,401);refreshed.close()
+        self.owner.put('/api/users/'+self.alice['id'],json={'enabled':True}).raise_for_status()
+        refreshed=self.client(reset)
+        self.owner.put('/api/access/node/a',json={'user_id':self.bob['id'],'policy':self.policy}).raise_for_status()
+        self.assertEqual(refreshed.get('/api/state').json()['nodes'],[])
+        self.assertEqual(self.owner.delete('/api/users/'+self.alice['id']).status_code,200)
+        self.assertEqual(refreshed.get('/api/state').status_code,401);refreshed.close()
+        users=self.owner.get('/api/users').text
+        self.assertNotIn('password_hash',users);self.assertNotIn('salt',users);self.assertNotIn(reset['password'],users)
+
+    def test_statistics_are_scoped_to_grant_generation(self):
+        from backend.main import accounts
+        own=accounts.grant('node','a');other=accounts.grant('node','b')
+        import time,json
+        with DB_LOCK,DB:
+            for grant,total in [(own,10),(other,9999)]:
+                DB.execute('INSERT INTO tenant_samples(ts,user_id,node_id,listener_id,generation,body) VALUES(?,?,?,?,?,?)',
+                    (time.time(),grant['user_id'],'node',grant['listener_id'],grant['generation'],json.dumps({'online':True,'total':total})))
+        rows=self.a.get('/api/statistics').json()
+        self.assertEqual([s['total'] for s in rows],[10])
+        self.owner.put('/api/access/node/a',json={'user_id':self.bob['id'],'policy':self.policy}).raise_for_status()
+        self.assertEqual(self.a.get('/api/statistics').json(),[])
+        self.assertEqual([s['total'] for s in self.b.get('/api/statistics').json()],[9999])
+
+    def test_parallel_requests_keep_principals_separate(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def read(index):
+            client=self.a if index%2==0 else self.b
+            result=client.get('/api/state');self.assertEqual(result.status_code,200)
+            names=[l['id'] for c in result.json()['cores'] for l in c['listeners']]
+            return names
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            values=list(executor.map(read,range(16)))
+        self.assertEqual(values,[['a'] if i%2==0 else ['b'] for i in range(16)])
+
+    def test_owner_cannot_accidentally_share_delegated_port(self):
+        from backend.main import find
+        import copy
+        core=find('cores',find('nodes','node')['core_id'])
+        originals=[find('backends',identity) for identity in {r['backend_id'] for l in core['listeners'] for r in l['routes']}]
+        listeners=copy.deepcopy(core['listeners'])
+        duplicate=copy.deepcopy(listeners[0]);duplicate['id']='same-input';listeners.append(duplicate)
+        response=self.owner.put('/api/node-routing/node',json={'original_core':core,'original_backends':originals,'listeners':listeners,'backends':originals})
+        self.assertEqual(response.status_code,422,response.text)
+        self.assertEqual(find('cores',core['id']),core)
+
+    def test_request_body_limits_and_login_session_bound(self):
+        oversized=self.owner.post('/api/login',content=b'{"password":"'+b'x'*17000+b'"}',headers={'Content-Type':'application/json'})
+        self.assertEqual(oversized.status_code,413)
+        from backend.main import SESSIONS
+        for _ in range(12):
+            self.a.post('/api/login',json={'username':self.alice['username'],'password':self.alice['password']}).raise_for_status()
+        self.assertLessEqual(sum(s['principal']['id']==self.alice['id'] for s in SESSIONS.values()),10)
 
 
 if __name__ == '__main__':

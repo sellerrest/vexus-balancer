@@ -28,7 +28,7 @@ def build(version, skip_frontend=False):
         return item
 
     with tarfile.open(panel, 'w:gz') as archive:
-        for name in ['__init__.py', 'main.py', 'requirements.txt']:
+        for name in ['__init__.py', 'main.py', 'access.py', 'requirements.txt']:
             archive.add(ROOT / 'backend' / name, 'backend/' + name, filter=metadata)
         archive.add(ROOT / 'frontend/dist', 'frontend/dist', filter=metadata)
     assets = [panel]
@@ -48,7 +48,7 @@ def build(version, skip_frontend=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--version', default='v0.2.1')
+    parser.add_argument('--version', default='v0.3.0')
     parser.add_argument('--skip-frontend-build', action='store_true')
     args = parser.parse_args()
     build(args.version, args.skip_frontend_build)

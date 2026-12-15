@@ -9,7 +9,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Backend, Route, State, Target } from "./types";
+import type { Backend, ChannelPolicy, Route, State, Target } from "./types";
 import { saveRouting } from "./routing";
 import {
   algorithmOptions,
@@ -62,6 +62,14 @@ export default function DomainRulesEditor({
   onSaved: () => void;
   onSettings: () => void;
 }) {
+  const owner = state.auth.role === "owner";
+  const [access] = useState(() =>
+    state.access.find(
+      (a) =>
+        a.node_id === channel.node.id && a.listener_id === channel.listener.id,
+    ),
+  );
+  const policy = owner ? undefined : access?.policy;
   const [initial] = useState(() =>
     structuredClone({ core: channel.core, backends: state.backends }),
   );
@@ -108,6 +116,7 @@ export default function DomainRulesEditor({
     };
   }, []);
   const patch = (key: string, value: Partial<Draft>) => {
+    setError("");
     setDirty(true);
     setConfirmClose(false);
     setDrafts((items) =>
@@ -136,6 +145,9 @@ export default function DomainRulesEditor({
     );
   const liveNode =
     state.nodes.find((n) => n.id === channel.node.id) || channel.node;
+  const targetCount = [
+    ...new Map(drafts.map((d) => [d.backend.id, d.backend])).values(),
+  ].reduce((sum, b) => sum + b.targets.length, 0);
   const save = async () => {
     setBusy(true);
     setError("");
@@ -158,15 +170,40 @@ export default function DomainRulesEditor({
         updates.set(backend.id, backend);
         return { ...d.route, backend_id: backend.id };
       });
-      await saveRouting(
-        channel.node,
-        initial.core,
-        initial.backends,
-        initial.core.listeners.map((l) =>
-          l.id === channel.listener.id ? { ...l, routes } : l,
-        ),
-        [...updates.values()],
-      );
+      if (!owner) {
+        const response = await fetch(
+          `/api/channel-routes/${encodeURIComponent(channel.node.id)}/${encodeURIComponent(channel.listener.id)}`,
+          {
+            method: "PUT",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Vexus-Request": "panel",
+            },
+            body: JSON.stringify({
+              revision: access?.revision,
+              routes,
+              backends: [...updates.values()],
+            }),
+          },
+        );
+        if (!response.ok) {
+          const result = await response.json();
+          throw new Error(
+            typeof result.detail === "string"
+              ? result.detail
+              : JSON.stringify(result.detail),
+          );
+        }
+      } else
+        await saveRouting(
+          channel.node,
+          initial.core,
+          initial.backends,
+          initial.core.listeners.map((l) =>
+            l.id === channel.listener.id ? { ...l, routes } : l,
+          ),
+          [...updates.values()],
+        );
       onSaved();
       onClose();
     } catch (e) {
@@ -218,22 +255,61 @@ export default function DomainRulesEditor({
               Узел «{liveNode.name}». Изменения затрагивают только этот узел.
               Порядок правил — сверху вниз.
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                if (dirty) {
-                  setError(
-                    "Сохраните изменения или закройте редактор перед настройкой канала.",
-                  );
-                  return;
-                }
-                onSettings();
-              }}
-              disabled={busy}
-            >
-              Настройки канала ↗
-            </button>
+            {owner && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (dirty) {
+                    setError(
+                      "Сохраните изменения или закройте редактор перед настройкой канала.",
+                    );
+                    return;
+                  }
+                  onSettings();
+                }}
+                disabled={busy}
+              >
+                Настройки канала ↗
+              </button>
+            )}
           </div>
+          {policy && (
+            <div className="tenant-policy">
+              <strong>
+                <ShieldCheck size={15} /> Ограничения канала
+              </strong>
+              <p>
+                SNI: {policy.allowed_sni.join(", ") || "не разрешены"}
+                {policy.allow_no_sni ? " · HTTP без SNI разрешён" : ""}
+              </p>
+              {channel.listener.mode === "l7-http" && (
+                <>
+                  <p>
+                    ALPN: {policy.allowed_alpn.join(", ")} · протоколы:{" "}
+                    {policy.allowed_schemes.join(", ")}
+                  </p>
+                  <p>
+                    Заголовки:{" "}
+                    {policy.headers
+                      .map(
+                        (h) =>
+                          `${h.name}: ${h.any_value ? "любое непустое значение" : h.values.join(" / ")}`,
+                      )
+                      .join("; ") || "не разрешены"}
+                    {policy.require_header ? " · условие обязательно" : ""}
+                  </p>
+                </>
+              )}
+              <small>
+                До {policy.max_routes} маршрутов и {policy.max_targets} целей.
+                Цели —{" "}
+                {policy.allow_private_targets
+                  ? "IP-адреса"
+                  : "публичные IP-адреса"}
+                .
+              </small>
+            </div>
+          )}
           <fieldset disabled={busy} className="domain-fieldset">
             {drafts.map((draft, index) => {
               const route = draft.route,
@@ -332,11 +408,16 @@ export default function DomainRulesEditor({
                           updateBackend({ algorithm: e.target.value })
                         }
                       >
-                        {algorithmOptions.map(([value, label]) => (
-                          <option value={value} key={value}>
-                            {label}
-                          </option>
-                        ))}
+                        {algorithmOptions
+                          .filter(
+                            ([value]) =>
+                              !policy || policy.algorithms.includes(value),
+                          )
+                          .map(([value, label]) => (
+                            <option value={value} key={value}>
+                              {label}
+                            </option>
+                          ))}
                       </select>
                       <small>
                         {
@@ -383,7 +464,7 @@ export default function DomainRulesEditor({
                     return (
                       <div key={target.id} className="domain-target">
                         <div
-                          className={`domain-target-fields ${channel.listener.protocol === "tcp" && channel.listener.mode !== "l7-http" ? "with-proxy" : ""}`}
+                          className={`domain-target-fields ${channel.listener.protocol === "tcp" && channel.listener.mode !== "l7-http" && (!policy || policy.allow_proxy_protocol) ? "with-proxy" : ""}`}
                         >
                           <label className="domain-field">
                             Адрес
@@ -432,7 +513,8 @@ export default function DomainRulesEditor({
                             />
                           </label>
                           {channel.listener.protocol === "tcp" &&
-                            channel.listener.mode !== "l7-http" && (
+                            channel.listener.mode !== "l7-http" &&
+                            (!policy || policy.allow_proxy_protocol) && (
                               <label className="domain-field domain-proxy">
                                 PROXY protocol
                                 <select
@@ -491,7 +573,7 @@ export default function DomainRulesEditor({
                             Включена
                           </label>
                         </div>
-                        {backend.algorithm === "least-load" && (
+                        {owner && backend.algorithm === "least-load" && (
                           <label className="domain-field">
                             HTTP URL метрики нагрузки
                             <input
@@ -512,6 +594,7 @@ export default function DomainRulesEditor({
                   <button
                     type="button"
                     className="domain-add"
+                    disabled={!!policy && targetCount >= policy.max_targets}
                     onClick={() =>
                       updateBackend({
                         targets: [...backend.targets, newTarget()],
@@ -536,8 +619,14 @@ export default function DomainRulesEditor({
                               })
                             }
                           >
-                            <option value="http">HTTP</option>
-                            <option value="https">HTTPS</option>
+                            {(!policy ||
+                              policy.allowed_schemes.includes("http")) && (
+                              <option value="http">HTTP</option>
+                            )}
+                            {(!policy ||
+                              policy.allowed_schemes.includes("https")) && (
+                              <option value="https">HTTPS</option>
+                            )}
                           </select>
                         </label>
                         <label className="domain-field">
@@ -550,9 +639,17 @@ export default function DomainRulesEditor({
                               })
                             }
                           >
-                            <option value="auto">Автоматически</option>
-                            <option value="h1">h1 · HTTP/1.1</option>
-                            <option value="h2">h2 · HTTP/2</option>
+                            {(!policy || policy.allowed_alpn.length > 1) && (
+                              <option value="auto">Автоматически</option>
+                            )}
+                            {(!policy ||
+                              policy.allowed_alpn.includes("h1")) && (
+                              <option value="h1">h1 · HTTP/1.1</option>
+                            )}
+                            {(!policy ||
+                              policy.allowed_alpn.includes("h2")) && (
+                              <option value="h2">h2 · HTTP/2</option>
+                            )}
                           </select>
                         </label>
                         <label className="domain-field">
@@ -583,6 +680,7 @@ export default function DomainRulesEditor({
                           <input
                             type="checkbox"
                             checked={route.tls_verify ?? true}
+                            disabled={!!policy && !policy.allow_insecure_tls}
                             onChange={(e) =>
                               updateRoute({ tls_verify: e.target.checked })
                             }
@@ -591,9 +689,12 @@ export default function DomainRulesEditor({
                         </label>
                       )}
                       <p className="domain-help">
-                        WebSocket использует HTTP/1.1 автоматически.
+                        {policy && !policy.allowed_alpn.includes("h1")
+                          ? "WebSocket запрещён политикой: разрешён только h2."
+                          : "WebSocket использует HTTP/1.1 автоматически."}
                       </p>
                       <Headers
+                        permissions={policy?.headers}
                         value={route.headers}
                         onChange={(headers) => updateRoute({ headers })}
                       />
@@ -602,32 +703,40 @@ export default function DomainRulesEditor({
                 </section>
               );
             })}
-            {channel.listener.mode !== "l4-port" && (
-              <button
-                type="button"
-                className="domain-add domain-add-rule"
-                onClick={() => {
-                  const backend: Backend = {
-                    id: uid(),
-                    name: "Новый домен",
-                    algorithm: "round-robin",
-                    hash_ttl: 3600,
-                    targets: [newTarget()],
-                  };
-                  setDrafts([
-                    ...drafts,
-                    {
-                      key: uid(),
-                      route: newRoute(backend.id),
-                      backend,
-                    },
-                  ]);
-                  setDirty(true);
-                }}
-              >
-                <Plus size={17} /> Добавить домен
-              </button>
-            )}
+            {channel.listener.mode !== "l4-port" &&
+              (!policy || drafts.length < policy.max_routes) && (
+                <button
+                  type="button"
+                  className="domain-add domain-add-rule"
+                  onClick={() => {
+                    const backend: Backend = {
+                      id: uid(),
+                      name: "Новый домен",
+                      algorithm: policy?.algorithms[0] || "round-robin",
+                      hash_ttl: 3600,
+                      targets: [newTarget()],
+                    };
+                    setDrafts([
+                      ...drafts,
+                      {
+                        key: uid(),
+                        route: {
+                          ...newRoute(backend.id),
+                          scheme: (policy?.allowed_schemes[0] ||
+                            "http") as Route["scheme"],
+                          alpn: (policy?.allowed_alpn[0] ||
+                            "auto") as Route["alpn"],
+                          sni: policy?.allowed_sni[0] || "",
+                        },
+                        backend,
+                      },
+                    ]);
+                    setDirty(true);
+                  }}
+                >
+                  <Plus size={17} /> Добавить домен
+                </button>
+              )}
           </fieldset>
         </div>
         <footer className="domain-dialog-footer">
@@ -672,9 +781,11 @@ export default function DomainRulesEditor({
 function Headers({
   value,
   onChange,
+  permissions,
 }: {
   value: Record<string, string>;
   onChange: (v: Record<string, string>) => void;
+  permissions?: ChannelPolicy["headers"];
 }) {
   const [rows, setRows] = useState(() =>
     Object.entries(value).map(([name, value]) => ({ id: uid(), name, value })),
@@ -692,30 +803,85 @@ function Headers({
       <h3>Условия по заголовкам</h3>
       {rows.map((row, i) => (
         <div key={row.id}>
-          <input
-            aria-label={`Заголовок ${i + 1}`}
-            value={row.name}
-            onChange={(e) =>
-              update(
-                rows.map((r) =>
-                  r.id === row.id ? { ...r, name: e.target.value } : r,
-                ),
-              )
-            }
-            placeholder="X-Vexus-Location"
-          />
-          <input
-            aria-label={`Значение заголовка ${i + 1}`}
-            value={row.value}
-            onChange={(e) =>
-              update(
-                rows.map((r) =>
-                  r.id === row.id ? { ...r, value: e.target.value } : r,
-                ),
-              )
-            }
-            placeholder="Значение"
-          />
+          {permissions ? (
+            <select
+              aria-label={`Заголовок ${i + 1}`}
+              value={row.name.toLowerCase()}
+              onChange={(e) => {
+                const permission = permissions.find(
+                  (p) => p.name === e.target.value,
+                );
+                update(
+                  rows.map((r) =>
+                    r.id === row.id
+                      ? {
+                          ...r,
+                          name: e.target.value,
+                          value: permission?.values[0] || "",
+                        }
+                      : r,
+                  ),
+                );
+              }}
+            >
+              <option value="">Выберите заголовок</option>
+              {permissions.map((p) => (
+                <option key={p.name} value={p.name}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              aria-label={`Заголовок ${i + 1}`}
+              value={row.name}
+              onChange={(e) =>
+                update(
+                  rows.map((r) =>
+                    r.id === row.id ? { ...r, name: e.target.value } : r,
+                  ),
+                )
+              }
+              placeholder="X-Vexus-Location"
+            />
+          )}
+          {permissions?.find(
+            (p) => p.name === row.name.toLowerCase() && !p.any_value,
+          ) ? (
+            <select
+              aria-label={`Значение заголовка ${i + 1}`}
+              value={row.value}
+              onChange={(e) =>
+                update(
+                  rows.map((r) =>
+                    r.id === row.id ? { ...r, value: e.target.value } : r,
+                  ),
+                )
+              }
+            >
+              <option value="">Выберите значение</option>
+              {permissions
+                .find((p) => p.name === row.name.toLowerCase())!
+                .values.map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
+                ))}
+            </select>
+          ) : (
+            <input
+              aria-label={`Значение заголовка ${i + 1}`}
+              value={row.value}
+              onChange={(e) =>
+                update(
+                  rows.map((r) =>
+                    r.id === row.id ? { ...r, value: e.target.value } : r,
+                  ),
+                )
+              }
+              placeholder="Значение"
+            />
+          )}
           <button
             type="button"
             className="topology-icon"
@@ -729,7 +895,19 @@ function Headers({
       <button
         type="button"
         className="domain-add"
-        onClick={() => setRows([...rows, { id: uid(), name: "", value: "" }])}
+        disabled={permissions?.length === 0}
+        onClick={() => {
+          const next = [
+            ...rows,
+            {
+              id: uid(),
+              name: permissions?.[0]?.name || "",
+              value: permissions?.[0]?.values[0] || "",
+            },
+          ];
+          if (permissions) update(next);
+          else setRows(next);
+        }}
       >
         <Plus size={14} /> Условие по заголовку
       </button>

@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import urllib.request
+import urllib.error
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--panel-port', type=int, default=18090)
@@ -68,13 +69,55 @@ status = request('/api/nodes/installed/check', {}, 'POST')
 assert status['online'] and not status.get('sync_error'), status
 with opener.open(f'http://127.0.0.1:{channel_port}/api/health', timeout=5) as response:
     assert response.status == 200
+account = request('/api/users', {'username': 'installed-client'}, 'POST')
+tenant_cookies = http.cookiejar.CookieJar()
+tenant_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(tenant_cookies))
+def tenant_request(path, data=None, method=None):
+    req = urllib.request.Request(panel + path, data=json.dumps(data).encode() if data is not None else None,
+      headers={'Content-Type': 'application/json', 'X-Vexus-Request': 'panel'}, method=method)
+    with tenant_opener.open(req, timeout=15) as result:
+        return json.load(result)
+try:
+    request('/api/access/installed/' + gui_listener['id'], {'user_id': account['id'], 'policy': {'allow_private_targets': True}}, 'PUT')
+    assert tenant_request('/api/login', {'username': account['username'], 'password': account['password']})['role'] == 'tenant'
+    private = tenant_request('/api/state')
+    assert private['system'] is None and len(private['nodes']) == 1
+    assert 'certificate' not in private['nodes'][0] and 'api_key' not in private['nodes'][0]
+    assert [l['id'] for c in private['cores'] for l in c['listeners']] == [gui_listener['id']]
+    try:
+        tenant_request('/api/users')
+        raise AssertionError('tenant reached owner API')
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 403
+    private['backends'][0]['targets'][0]['weight'] = 2
+    tenant_request('/api/channel-routes/installed/' + gui_listener['id'], {
+      'revision': private['access'][0]['revision'], 'routes': private['cores'][0]['listeners'][0]['routes'],
+      'backends': private['backends']}, 'PUT')
+    status = request('/api/nodes/installed/check', {}, 'POST')
+    assert status['online'] and not status.get('sync_error'), status
+    with opener.open(f'http://127.0.0.1:{channel_port}/api/health', timeout=5) as response:
+        assert response.status == 200
+finally:
+    request('/api/users/' + account['id'], method='DELETE')
+try:
+    tenant_request('/api/state')
+    raise AssertionError('deleted account remained authenticated')
+except urllib.error.HTTPError as exc:
+    assert exc.code == 401
+state = request('/api/state')
+installed = next(n for n in state['nodes'] if n['id'] == 'installed')
+fresh_core = next(c for c in state['cores'] if c['id'] == installed['core_id'])
+fresh_ids = {r['backend_id'] for l in fresh_core['listeners'] for r in l['routes']}
+saved = {'core': fresh_core, 'backends': [b for b in state['backends'] if b['id'] in fresh_ids]}
+removed_pool_ids = {r['backend_id'] for l in fresh_core['listeners'] if l['id'] == gui_listener['id'] for r in l['routes']}
 request('/api/node-routing/installed', {'original_core': saved['core'],
         'original_backends': saved['backends'],
         'listeners': [l for l in saved['core']['listeners'] if l['id'] != gui_listener['id']],
-        'backends': [b for b in saved['backends'] if b['id'] != gui_pool['id']]}, 'PUT')
+        'backends': [b for b in saved['backends'] if b['id'] not in removed_pool_ids]}, 'PUT')
 status = request('/api/nodes/installed/check', {}, 'POST')
 assert status['online'] and not status.get('sync_error'), status
 print('GUI API channel creation, actual TCP forwarding and channel removal: OK')
+print('Client login, scoped configuration, delegated routing, owner API denial and revocation: OK')
 
 if args.test_auth_repair:
     token_file = Path('/var/lib/vexus-node/api-token.txt')

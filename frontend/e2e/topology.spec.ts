@@ -18,8 +18,9 @@ test("domain graph opens atomic rule editor, preserves shared pools and fits mob
     page.getByRole("heading", { name: "Панель управления" }),
   ).toBeVisible();
   const original = await (await page.request.get("/api/state")).json();
-  const core = original.cores.find((c: any) =>
-    c.listeners.some((l: any) => l.id === "sni-demo"),
+  const core = original.cores.find(
+    (c: any) =>
+      c.id === original.nodes.find((n: any) => n.id === "local-demo").core_id,
   );
   const headers = { "X-Vexus-Request": "panel" };
   const initialIDs = new Set(original.backends.map((b: any) => b.id));

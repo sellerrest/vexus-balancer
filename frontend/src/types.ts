@@ -43,8 +43,8 @@ export type TargetStatus = {
   backend_id: string;
   target_id: string;
   address: string;
-  active: number;
-  total: number;
+  active?: number;
+  total?: number;
   healthy: boolean;
   probed: boolean;
   ping_ms: number;
@@ -83,6 +83,8 @@ export type Node = {
   status?: Status;
 };
 export type State = {
+  auth: { id: string; username: string; role: "owner" | "tenant" };
+  access: ChannelAccess[];
   nodes: Node[];
   cores: Core[];
   backends: Backend[];
@@ -94,8 +96,36 @@ export type State = {
     disk_used: number;
     disk_total: number;
     uptime: number;
-  };
+  } | null;
   events: { id: number; ts: number; text: string; level: string }[];
+};
+export type ChannelPolicy = {
+  allowed_sni: string[];
+  allow_no_sni: boolean;
+  headers: { name: string; values: string[]; any_value: boolean }[];
+  require_header: boolean;
+  allowed_alpn: string[];
+  allowed_schemes: string[];
+  algorithms: string[];
+  max_routes: number;
+  max_targets: number;
+  allow_insecure_tls: boolean;
+  allow_proxy_protocol: boolean;
+  allow_private_targets: boolean;
+};
+export type ChannelAccess = {
+  node_id: string;
+  listener_id: string;
+  user_id: string;
+  generation: string;
+  policy: ChannelPolicy;
+  revision?: string;
+};
+export type TenantUser = {
+  id: string;
+  username: string;
+  enabled: boolean;
+  created_at: number;
 };
 export type Sample = {
   ts: number;

@@ -22,7 +22,7 @@ test("three tabs, unified theme, node management and mobile layout", async ({
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await login(page);
-  await expect(page.locator("nav").getByRole("button")).toHaveCount(3);
+  await expect(page.locator("nav").getByRole("button")).toHaveCount(4);
   await expect(page.locator("nav").getByText(/Бекенды|Ядра/)).toHaveCount(0);
   await page.screenshot({
     path: resolve(screenshots, "15-unified-dashboard.png"),

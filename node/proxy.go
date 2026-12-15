@@ -399,6 +399,18 @@ func (e *Engine) serveHTTP(b *binding) {
 			http.Error(w, "no matching route", 404)
 			return
 		}
+		if isWebSocket(r) && len(route.AllowedALPN) > 0 {
+			permitted := false
+			for _, protocol := range route.AllowedALPN {
+				if protocol == "h1" {
+					permitted = true
+				}
+			}
+			if !permitted {
+				http.Error(w, "WebSocket requires h1; channel policy only permits h2", http.StatusForbidden)
+				return
+			}
+		}
 		target, state, err := e.choose(s, route.BackendID, clientIP(r.RemoteAddr), "tcp")
 		if err != nil {
 			http.Error(w, err.Error(), 503)

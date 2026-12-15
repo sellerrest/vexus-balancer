@@ -109,6 +109,7 @@ export default function RoutingTopology({
   const serverMap = new Map<
     string,
     {
+      channel: Channel;
       address: string;
       pools: Set<string>;
       observations: {
@@ -123,7 +124,9 @@ export default function RoutingTopology({
       const backend = state.backends.find((b) => b.id === route.backend_id);
       if (!backend) continue;
       for (const target of backend.targets) {
-        const item = serverMap.get(target.address) || {
+        const key = `${channel.id}|${target.address}`;
+        const item = serverMap.get(key) || {
+          channel,
           address: target.address,
           pools: new Set<string>(),
           observations: [],
@@ -138,7 +141,7 @@ export default function RoutingTopology({
           )
         )
           item.observations.push({ channel, backend, target });
-        serverMap.set(target.address, item);
+        serverMap.set(key, item);
       }
     }
   const groups = new Map<string, typeof servers>();
@@ -148,7 +151,7 @@ export default function RoutingTopology({
     status: "unknown" as Health,
   }));
   for (const server of servers) {
-    const host = splitAddress(server.address)[0];
+    const host = `${server.channel.id}|${splitAddress(server.address)[0]}`;
     groups.set(host, [...(groups.get(host) || []), server]);
     const statuses = server.observations.map((o) =>
       health(o.channel.node, o.backend, o.target, o.channel.listener.protocol),
@@ -169,7 +172,14 @@ export default function RoutingTopology({
     });
     const height = 44 + items.length * 48 + 16;
     serverCursor += height + 16;
-    return { host, items, y, height };
+    return {
+      id: host,
+      host: splitAddress(items[0].address)[0],
+      channel: items[0].channel,
+      items,
+      y,
+      height,
+    };
   });
   const height = Math.max(390, cursor, serverCursor + 24);
   const right = width - 326;
@@ -197,15 +207,17 @@ export default function RoutingTopology({
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          className="domain-save topology-add"
-          disabled={!state.nodes.length}
-          onClick={onAdd}
-        >
-          <Plus size={16} />
-          Добавить канал
-        </button>
+        {state.auth.role === "owner" && (
+          <button
+            type="button"
+            className="domain-save topology-add"
+            disabled={!state.nodes.length}
+            onClick={onAdd}
+          >
+            <Plus size={16} />
+            Добавить канал
+          </button>
+        )}
         <div className="topology-legend">
           {Object.entries(healthLabel).map(([key, label]) => (
             <span key={key}>
@@ -245,11 +257,17 @@ export default function RoutingTopology({
       {!all.length ? (
         <div className="topology-empty">
           <GitBranch size={28} />
-          <strong>Добавьте первый входящий канал</strong>
+          <strong>
+            {state.auth.role === "owner"
+              ? "Добавьте первый входящий канал"
+              : "Нет выданных каналов"}
+          </strong>
           <span>
-            {state.nodes.length
-              ? "Нажмите «Добавить канал»: выберите узел, порт, режим и целевой сервер."
-              : "Сначала подключите узел. Затем добавьте порт и маршруты прямо на этой схеме."}
+            {state.auth.role === "tenant"
+              ? "Обратитесь к владельцу за доступом к входящему каналу."
+              : state.nodes.length
+                ? "Нажмите «Добавить канал»: выберите узел, порт, режим и целевой сервер."
+                : "Сначала подключите узел. Затем добавьте порт и маршруты прямо на этой схеме."}
           </span>
         </div>
       ) : (
@@ -288,7 +306,9 @@ export default function RoutingTopology({
                     />,
                     ...(backend?.targets || []).map((target) => {
                       const server = servers.find(
-                        (s) => s.address === target.address,
+                        (s) =>
+                          s.address === target.address &&
+                          s.channel.id === row.channel.id,
                       );
                       if (!server) return null;
                       return (
@@ -313,7 +333,9 @@ export default function RoutingTopology({
                 >
                   <i className="topology-dot" />
                   <div>
-                    <strong title={row.channel.node.name}>{row.channel.listener.name}</strong>
+                    <strong title={row.channel.node.name}>
+                      {row.channel.listener.name}
+                    </strong>
                     <span>
                       {row.channel.node.address}:
                       {splitAddress(row.channel.listener.bind)[1]}
@@ -398,15 +420,24 @@ export default function RoutingTopology({
             ))}
             {cards.map((card) => (
               <div
-                key={card.host}
+                key={card.id}
                 className="topology-server"
+                role="group"
+                aria-label={`Цели ${card.channel.listener.name}`}
                 style={{ left: right, top: card.y, height: card.height }}
               >
                 <header>
                   <span className="topology-server-icon">
                     <Network size={14} />
                   </span>
-                  <strong title={card.host}>{card.host}</strong>
+                  <strong
+                    title={`${card.channel.node.name} · ${card.channel.listener.name} · ${card.host}`}
+                  >
+                    {card.host}
+                  </strong>
+                  <small className="topology-port-label">
+                    :{splitAddress(card.channel.listener.bind)[1]}
+                  </small>
                 </header>
                 {card.items.map((server) => {
                   const metrics = server.observations
@@ -415,7 +446,9 @@ export default function RoutingTopology({
                       observation(o.channel.node, o.backend, o.target),
                     )
                     .filter((o) => !!o);
-                  const active = metrics.reduce((sum, o) => sum + o.active, 0);
+                  const active = metrics.every((o) => o.active !== undefined)
+                    ? metrics.reduce((sum, o) => sum + (o.active || 0), 0)
+                    : "—";
                   const ping = server.observations
                     .filter(
                       (o) =>

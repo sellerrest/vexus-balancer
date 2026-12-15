@@ -1,0 +1,323 @@
+.users-toolbar,
+.user-workspace-header,
+.user-grants-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin-block-end: 20px;
+}
+.users-toolbar h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 18px;
+}
+.users-toolbar p,
+.user-workspace-header p,
+.user-grants-head p {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--tg-muted);
+  margin-block-start: 8px;
+}
+.users-layout {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.users-list {
+  background: var(--tg-bg);
+  border: 1px solid var(--tg-line);
+  border-radius: 14px;
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+  max-block-size: 650px;
+  overflow: auto;
+  scrollbar-color: #34515c transparent;
+}
+.users-list > button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: start;
+  padding: 14px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--tg-text);
+  min-inline-size: 0;
+}
+.users-list > button[aria-pressed="true"] {
+  background: #153641;
+  border-color: #3a6470;
+}
+.users-list > button > span:nth-child(2) {
+  min-inline-size: 0;
+  flex: 1;
+  display: grid;
+  gap: 6px;
+}
+.users-list strong {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.users-list small {
+  font-size: 10px;
+  line-height: 1.5;
+}
+.user-list-avatar {
+  inline-size: 34px;
+  block-size: 34px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: var(--tg-input);
+  border: 1px solid var(--tg-line);
+  border-radius: 9px;
+  color: #84cfdb;
+}
+.user-workspace {
+  border: 1px solid var(--tg-line);
+  border-radius: 14px;
+  background: var(--tg-panel);
+  padding: 24px;
+  min-inline-size: 0;
+}
+.user-workspace-header {
+  padding-block-end: 20px;
+  border-block-end: 1px solid var(--tg-line);
+  flex-wrap: wrap;
+}
+.user-workspace-header h2 {
+  margin-block-start: 8px;
+  font-size: 22px;
+  overflow-wrap: anywhere;
+}
+.user-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.user-grants-head {
+  align-items: center;
+}
+.user-grants-head h3 {
+  font-size: 14px;
+}
+.user-grant {
+  padding: 18px;
+  margin-block-end: 12px;
+  border: 1px solid var(--tg-line);
+  border-radius: 11px;
+  background: var(--tg-bg);
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.user-grant > div:first-child {
+  min-inline-size: 0;
+  flex: 1;
+}
+.user-grant strong,
+.user-grant small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.user-grant small {
+  margin-block: 7px 12px;
+}
+.user-grant p {
+  font-size: 11px;
+  color: var(--tg-muted);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.user-grant-actions {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+}
+.user-access-note {
+  margin-block-start: 20px;
+  font-size: 11px;
+  color: var(--tg-muted);
+  line-height: 1.7;
+}
+.credentials {
+  display: grid;
+  gap: 18px;
+}
+.credentials > .domain-add {
+  justify-self: start;
+}
+.policy-section {
+  margin-block-start: 24px;
+  padding: 20px;
+  border: 1px solid var(--tg-line);
+  border-radius: 12px;
+  background: var(--tg-panel);
+  display: grid;
+  gap: 14px;
+}
+.policy-section h3 {
+  font-size: 14px;
+}
+.policy-section > p {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--tg-muted);
+}
+.policy-section .domain-check {
+  line-height: 1.6;
+  align-items: flex-start;
+}
+.policy-section input[type="checkbox"] {
+  margin-block-start: 2px;
+}
+.policy-section .domain-rule-fields {
+  margin: 0;
+}
+.policy-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  font-size: 12px;
+}
+.policy-checks label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.policy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.policy-header-rule {
+  padding: 14px;
+  border: 1px solid var(--tg-line);
+  border-radius: 9px;
+  background: var(--tg-input);
+}
+.policy-header-rule .policy-row {
+  margin-block-start: 10px;
+}
+.tenant-policy {
+  background: #102b35;
+  border: 1px solid var(--tg-line);
+  border-radius: 10px;
+  margin-block-end: 18px;
+  padding: 15px;
+  display: grid;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--tg-muted);
+  overflow-wrap: anywhere;
+}
+.tenant-policy > strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #8bd5e0;
+  font-size: 12px;
+}
+.tenant-policy small {
+  font-size: 10px;
+}
+.tenant-overview {
+  grid-template-columns: minmax(0, 1fr);
+}
+.topology-port-label {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  font-size: 10px;
+  color: #8da8b2;
+}
+.user strong {
+  max-inline-size: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+}
+.user small {
+  max-inline-size: 150px;
+  white-space: normal;
+  line-height: 1.45;
+}
+.user .avatar {
+  flex-shrink: 0;
+}
+.user > div:nth-child(2) {
+  min-inline-size: 0;
+  flex: 1;
+}
+.user strong,
+.user small {
+  max-inline-size: 100%;
+}
+@media (hover: hover) {
+  .users-list > button:hover {
+    background: #14343e;
+  }
+}
+@media (max-width: 1100px) {
+  .users-layout {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+  .user-workspace {
+    padding: 18px;
+  }
+  .user-grant-actions {
+    inline-size: 100%;
+  }
+  .user-grants-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+@media (max-width: 760px) {
+  .users-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .users-list {
+    max-block-size: 240px;
+  }
+  .users-toolbar {
+    flex-direction: column;
+  }
+  .users-toolbar > .domain-save {
+    inline-size: 100%;
+  }
+  .user-workspace {
+    padding: 16px;
+  }
+  .user-actions {
+    inline-size: 100%;
+  }
+  .user-actions > .domain-add {
+    flex: 1;
+  }
+  .user-grants-head > .domain-save {
+    inline-size: 100%;
+  }
+  .policy-section {
+    padding: 14px;
+  }
+  .user-grant {
+    padding: 14px;
+  }
+  .users-list .channel-empty {
+    padding: 24px 12px;
+  }
+  .user-workspace-header h2 {
+    font-size: 20px;
+  }
+}

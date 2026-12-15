@@ -45,6 +45,7 @@ type Backend struct {
 	Targets   []Target `json:"targets"`
 }
 type Route struct {
+	AllowedALPN   []string          `json:"allowed_alpn,omitempty"`
 	SNI           string            `json:"sni"`
 	Path          string            `json:"path"`
 	Headers       map[string]string `json:"headers"`
@@ -203,6 +204,19 @@ func validate(c Config) (*Snapshot, error) {
 			}
 			if r.ALPN != "auto" && r.ALPN != "h1" && r.ALPN != "h2" {
 				return nil, errors.New("invalid backend ALPN")
+			}
+			allowed := map[string]bool{}
+			for _, protocol := range r.AllowedALPN {
+				if (protocol != "h1" && protocol != "h2") || allowed[protocol] {
+					return nil, errors.New("invalid delegated ALPN policy")
+				}
+				allowed[protocol] = true
+			}
+			if len(r.AllowedALPN) == 1 && r.ALPN == "auto" {
+				r.ALPN = r.AllowedALPN[0]
+			}
+			if len(allowed) > 0 && ((r.ALPN != "auto" && !allowed[r.ALPN]) || l.Mode != "l7-http") {
+				return nil, errors.New("backend ALPN violates channel policy")
 			}
 			if l.Mode != "l7-http" && (r.Scheme != "http" || r.ALPN != "auto" || r.Path != "" || len(r.Headers) > 0 || r.TLSServerName != "" || (r.TLSVerify != nil && !*r.TLSVerify)) {
 				return nil, errors.New("HTTP settings require L7")
@@ -591,7 +605,7 @@ func (e *Engine) status() map[string]any {
 	}
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
-	return map[string]any{"revision": snapshot.Config.Revision, "uptime": time.Since(e.started).Seconds(), "active": e.active.Load(), "total": e.total.Load(), "bytes_in": e.in.Load(), "bytes_out": e.out.Load(), "errors": e.errors.Load(), "listeners": len(snapshot.Groups), "targets": targets, "memory": memory.Alloc, "goroutines": runtime.NumGoroutine(), "version": "0.2.1"}
+	return map[string]any{"revision": snapshot.Config.Revision, "uptime": time.Since(e.started).Seconds(), "active": e.active.Load(), "total": e.total.Load(), "bytes_in": e.in.Load(), "bytes_out": e.out.Load(), "errors": e.errors.Load(), "listeners": len(snapshot.Groups), "targets": targets, "memory": memory.Alloc, "goroutines": runtime.NumGoroutine(), "version": "0.3.0"}
 }
 
 func bootstrap(dir, ip string, extraIPs ...string) (tls.Certificate, string, string, error) {

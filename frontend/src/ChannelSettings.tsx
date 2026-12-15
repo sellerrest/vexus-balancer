@@ -44,6 +44,7 @@ export default function ChannelSettings({
   const [pendingDelete, setPendingDelete] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const owner = state.auth.role === "owner";
   const node = state.nodes.find((n) => n.id === nodeID);
   const core = node ? nodeCore(state, node) : null;
   const activeListener = editing
@@ -68,7 +69,7 @@ export default function ChannelSettings({
       setBusy(false);
     }
   };
-  if (editing !== undefined && node && activeListener !== undefined)
+  if (owner && editing !== undefined && node && activeListener !== undefined)
     return (
       <ListenerForm
         key={node.id + "/" + (editing?.id || "new")}
@@ -126,14 +127,16 @@ export default function ChannelSettings({
           </h3>
           <p>Один канал — входящий порт и его маршруты.</p>
         </div>
-        <button
-          type="button"
-          className="domain-save"
-          disabled={!node || busy}
-          onClick={() => setEditing(null)}
-        >
-          <Plus size={16} /> Добавить канал
-        </button>
+        {owner && (
+          <button
+            type="button"
+            className="domain-save"
+            disabled={!node || busy}
+            onClick={() => setEditing(null)}
+          >
+            <Plus size={16} /> Добавить канал
+          </button>
+        )}
       </div>
       <div className="channel-list">
         {core?.listeners.map((listener) => (
@@ -166,26 +169,28 @@ export default function ChannelSettings({
               </div>
               <ChevronRight size={17} />
             </button>
-            <div className="channel-list-actions">
-              <button
-                type="button"
-                className="domain-add"
-                onClick={() => setEditing(listener)}
-                disabled={busy}
-                aria-label={`Настройки канала ${listener.name}`}
-              >
-                <Settings2 size={15} /> Настройки
-              </button>
-              <button
-                type="button"
-                className="topology-icon danger"
-                aria-label={`Удалить канал ${listener.name}`}
-                disabled={busy}
-                onClick={() => setPendingDelete(listener.id)}
-              >
-                <Trash2 size={17} />
-              </button>
-            </div>
+            {owner && (
+              <div className="channel-list-actions">
+                <button
+                  type="button"
+                  className="domain-add"
+                  onClick={() => setEditing(listener)}
+                  disabled={busy}
+                  aria-label={`Настройки канала ${listener.name}`}
+                >
+                  <Settings2 size={15} /> Настройки
+                </button>
+                <button
+                  type="button"
+                  className="topology-icon danger"
+                  aria-label={`Удалить канал ${listener.name}`}
+                  disabled={busy}
+                  onClick={() => setPendingDelete(listener.id)}
+                >
+                  <Trash2 size={17} />
+                </button>
+              </div>
+            )}
             {pendingDelete === listener.id && (
               <div className="channel-delete-confirm">
                 <p>

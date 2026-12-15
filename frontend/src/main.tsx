@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -30,6 +30,7 @@ import {
   ShieldCheck,
   Trash2,
   Waves,
+  UsersRound,
   X,
 } from "lucide-react";
 import type { Core, Listener, Node, Sample, State, Status } from "./types";
@@ -42,6 +43,8 @@ import ChannelSettings from "./ChannelSettings";
 import GuiDialog from "./GuiDialog";
 import { channelFor } from "./routing";
 import "./unified.css";
+import UsersPanel from "./UsersPanel";
+import "./users.css";
 
 const uid = () =>
   crypto.randomUUID?.() ||
@@ -557,27 +560,91 @@ function App() {
   const [refresh, setRefresh] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
+  const accountEpoch = useRef(0);
+  const accountID = useRef<string | null>(null);
+  const accessScope = useRef("");
+  const accessEpoch = useRef(0);
+  const resetView = () => {
+    setEditingNode(null);
+    setEditingChannels(null);
+    setEditingDomains(null);
+    setRemove(null);
+    setGuide(false);
+    setSamples([]);
+    setToast(null);
+    setPage("Главная");
+    setFilterNode("");
+    setQuery("");
+    setMobile(false);
+  };
+  const clearSession = () => {
+    accountEpoch.current++;
+    accountID.current = null;
+    resetView();
+    setAuth(false);
+    setState(null);
+    setLoading(false);
+  };
+  const renderedAccount = accountEpoch.current;
   const notify = (text: string, error = false) => {
+    if (renderedAccount !== accountEpoch.current) return;
     setToast({ text, error });
   };
   const load = async () => {
+    const epoch = accountEpoch.current;
     try {
       const s = await api<State>("/state");
+      if (epoch !== accountEpoch.current) return;
+      if (accountID.current !== s.auth.id) {
+        resetView();
+        accountID.current = s.auth.id;
+      }
+      const scope = s.access
+        .map((g) => g.node_id + "/" + g.listener_id + "/" + g.generation)
+        .sort()
+        .join("|");
+      if (scope !== accessScope.current) {
+        accessEpoch.current++;
+        accessScope.current = scope;
+        setSamples([]);
+      }
+      if (s.auth.role === "tenant") {
+        setEditingDomains((open) =>
+          open &&
+          !s.access.some(
+            (g) =>
+              g.node_id === open.channel.node.id &&
+              g.listener_id === open.channel.listener.id,
+          )
+            ? null
+            : open,
+        );
+        setEditingChannels((open) =>
+          open?.node && !s.nodes.some((n) => n.id === open.node!.id)
+            ? null
+            : open,
+        );
+      }
       setState(s);
       setAuth(true);
       return s;
     } catch (e) {
-      if ((e as Error).message === "Требуется вход") setAuth(false);
+      if (epoch !== accountEpoch.current) return;
+      if ((e as Error).message === "Требуется вход") clearSession();
       else notify("Не удалось обновить данные: " + (e as Error).message, true);
     } finally {
-      setLoading(false);
+      if (epoch === accountEpoch.current) setLoading(false);
     }
   };
   const loadSamples = async () => {
+    const epoch = accountEpoch.current;
+    const scope = accessEpoch.current;
     try {
-      setSamples(
-        await api<Sample[]>(`/statistics?hours=${hours}&node_id=${filterNode}`),
+      const values = await api<Sample[]>(
+        `/statistics?hours=${hours}&node_id=${filterNode}`,
       );
+      if (epoch === accountEpoch.current && scope === accessEpoch.current)
+        setSamples(values);
     } catch {}
   };
   useEffect(() => {
@@ -642,6 +709,8 @@ function App() {
             const data = new FormData(e.currentTarget);
             setLoginBusy(true);
             try {
+              accountEpoch.current++;
+              resetView();
               await api("/login", "POST", Object.fromEntries(data));
               await load();
             } catch (err) {
@@ -668,8 +737,9 @@ function App() {
             <span>Под вашим контролем.</span>
           </h1>
           <p>
-            Войдите, чтобы управлять узлами, маршрутами
-            <br />и распределением нагрузки.
+            Войдите, чтобы управлять своими каналами,
+            <br />
+            маршрутами и целевыми серверами.
           </p>
           <Field label="Имя пользователя">
             <input
@@ -699,11 +769,11 @@ function App() {
             Войти в панель
           </Button>
           <div className="login-note">
-            Пароль первого входа: <code>data/admin-password.txt</code>
+            Логин и пароль выдаёт владелец сервиса.
           </div>
         </form>
         <span className="login-footer">
-          Vexus Balancer · Control plane v0.2.1
+          Vexus Balancer · Control plane v0.3.0
         </span>
       </div>
     );
@@ -713,6 +783,17 @@ function App() {
       n.name.toLowerCase().includes(query.toLowerCase()) ||
       n.address.includes(query),
   );
+  const owner = s.auth.role === "owner";
+  const metricsKnown =
+    owner ||
+    (s.nodes.length > 0 &&
+      s.nodes.every(
+        (n) =>
+          n.status?.active !== undefined &&
+          n.status?.total !== undefined &&
+          n.status?.bytes_in !== undefined &&
+          n.status?.bytes_out !== undefined,
+      ));
   const online = s.nodes.filter((n) => n.enabled && n.status?.online).length;
   const active = s.nodes.reduce((v, n) => v + (n.status?.active || 0), 0);
   const total = s.nodes.reduce((v, n) => v + (n.status?.total || 0), 0);
@@ -743,11 +824,15 @@ function App() {
     { name: "Главная", icon: LayoutDashboard },
     { name: "Статистика", icon: Activity },
     { name: "Узлы", icon: Network, count: s.nodes.length },
+    ...(owner ? [{ name: "Клиенты", icon: UsersRound }] : []),
   ];
   const descriptions: Record<string, string> = {
     Главная: "Обзор инфраструктуры и состояния балансировки",
     Статистика: "Соединения и трафик ваших узлов",
-    Узлы: "Подключение и мониторинг серверов балансировки",
+    Узлы: owner
+      ? "Подключение и мониторинг серверов балансировки"
+      : "Узлы с выданными вам каналами",
+    Клиенты: "Учётные записи, доступ к каналам и разрешённые параметры",
   };
   return (
     <>
@@ -766,7 +851,7 @@ function App() {
             </div>
             <div>
               <strong>
-                VEXUS<span className="version">v0.2.1</span>
+                VEXUS<span className="version">v0.3.0</span>
               </strong>
               <small>BALANCER CONTROL</small>
             </div>
@@ -836,23 +921,30 @@ function App() {
             <span>HTTPS · проверка сертификатов</span>
           </div>
           <div className="sidebar-bottom">
-            <button onClick={() => setGuide(true)}>
-              <CircleHelp size={17} /> Подключение узла{" "}
-              <ExternalLink size={13} />
-            </button>
+            {owner && (
+              <button onClick={() => setGuide(true)}>
+                <CircleHelp size={17} /> Подключение узла{" "}
+                <ExternalLink size={13} />
+              </button>
+            )}
             <div className="sidebar-divider" />
             <div className="user">
-              <div className="avatar">A</div>
+              <div className="avatar">{s.auth.username[0].toUpperCase()}</div>
               <div>
-                <strong>Администратор</strong>
-                <small>Полный доступ</small>
+                <strong>{s.auth.username}</strong>
+                <small>
+                  {owner ? "Владелец" : "Клиент · только выданные каналы"}
+                </small>
               </div>
               <button
                 className="icon-btn"
                 aria-label="Выйти"
                 onClick={async () => {
-                  await api("/logout", "POST");
-                  setAuth(false);
+                  try {
+                    await api("/logout", "POST");
+                  } finally {
+                    clearSession();
+                  }
                 }}
               >
                 <LogOut size={16} />
@@ -888,7 +980,9 @@ function App() {
                   month: "long",
                 })}
               </span>
-              <div className="avatar small-avatar">A</div>
+              <div className="avatar small-avatar">
+                {s.auth.username[0].toUpperCase()}
+              </div>
             </div>
           </header>
           <div className="page-content">
@@ -914,12 +1008,17 @@ function App() {
                   <RefreshCw size={15} className={refresh ? "spin" : ""} />
                   <span className="refresh-label">Обновить</span>
                 </Button>
-                <Button primary onClick={createNode}>
-                  <Plus size={16} />
-                  Добавить узел
-                </Button>
+                {owner && page !== "Клиенты" && (
+                  <Button primary onClick={createNode}>
+                    <Plus size={16} />
+                    Добавить узел
+                  </Button>
+                )}
               </div>
             </div>
+            {owner && page === "Клиенты" && (
+              <UsersPanel state={s} onChanged={() => void load()} />
+            )}
             {(page === "Главная" || page === "Статистика") && (
               <>
                 <div className="stats-grid">
@@ -948,28 +1047,38 @@ function App() {
                   <Metric
                     icon={GitBranch}
                     label="Активные соединения"
-                    value={active.toLocaleString("ru")}
+                    value={metricsKnown ? active.toLocaleString("ru") : "—"}
                     footer={
                       <>
-                        Всего обработано <b>{total.toLocaleString("ru")}</b>
+                        {metricsKnown ? (
+                          <>
+                            Всего обработано <b>{total.toLocaleString("ru")}</b>
+                          </>
+                        ) : (
+                          "Ожидание метрик ваших каналов"
+                        )}
                       </>
                     }
                   />
                   <Metric
                     icon={Waves}
                     label="Общий трафик"
-                    value={bytes(incoming + outgoing)}
+                    value={metricsKnown ? bytes(incoming + outgoing) : "—"}
                     footer={
-                      <>
-                        <span className="green-text">
-                          <ArrowDown size={12} />
-                          {bytes(incoming)}
-                        </span>
-                        <span className="blue-text">
-                          <ArrowUp size={12} />
-                          {bytes(outgoing)}
-                        </span>
-                      </>
+                      metricsKnown ? (
+                        <>
+                          <span className="green-text">
+                            <ArrowDown size={12} />
+                            {bytes(incoming)}
+                          </span>
+                          <span className="blue-text">
+                            <ArrowUp size={12} />
+                            {bytes(outgoing)}
+                          </span>
+                        </>
+                      ) : (
+                        <>Ожидание метрик ваших каналов</>
+                      )
                     }
                   />
                   <Metric
@@ -978,7 +1087,11 @@ function App() {
                     value={listeners}
                     footer={
                       <>
-                        <span>Настройка портов на схеме</span>
+                        <span>
+                          {owner
+                            ? "Настройка портов на схеме"
+                            : "Только выданные вам каналы"}
+                        </span>
                         <Badge tone="blue">L4 / L7</Badge>
                       </>
                     }
@@ -993,13 +1106,15 @@ function App() {
                     }
                   />
                 )}
-                <div className="overview-grid">
+                <div
+                  className={`overview-grid ${!owner ? "tenant-overview" : ""}`}
+                >
                   <section className="panel traffic-panel">
                     <div className="panel-head">
                       <div>
                         <h2>
                           <Activity size={17} />
-                          Трафик узлов
+                          {owner ? "Трафик узлов" : "Трафик моих каналов"}
                         </h2>
                         <p>Скорость передачи данных, байт/сек</p>
                       </div>
@@ -1029,42 +1144,44 @@ function App() {
                       <span>Данные с момента запуска нод</span>
                     </div>
                   </section>
-                  <section className="panel resources-panel">
-                    <div className="panel-head">
-                      <div>
-                        <h2>
-                          <Cpu size={17} />
-                          Ресурсы панели
-                        </h2>
-                        <p>Сервер управляющей панели</p>
+                  {owner && s.system && (
+                    <section className="panel resources-panel">
+                      <div className="panel-head">
+                        <div>
+                          <h2>
+                            <Cpu size={17} />
+                            Ресурсы панели
+                          </h2>
+                          <p>Сервер управляющей панели</p>
+                        </div>
+                        <Badge>LIVE</Badge>
                       </div>
-                      <Badge>LIVE</Badge>
-                    </div>
-                    <Resource
-                      icon={Cpu}
-                      label="Процессор"
-                      text={`${s.system.cpu.toFixed(1)}%`}
-                      pct={s.system.cpu}
-                      sub={`${s.system.cores} логических ядер`}
-                    />
-                    <Resource
-                      icon={Database}
-                      label="Оперативная память"
-                      text={`${bytes(s.system.ram_used)} / ${bytes(s.system.ram_total)}`}
-                      pct={(s.system.ram_used / s.system.ram_total) * 100}
-                    />
-                    <Resource
-                      icon={HardDrive}
-                      label="Дисковое пространство"
-                      text={`${bytes(s.system.disk_used)} / ${bytes(s.system.disk_total)}`}
-                      pct={(s.system.disk_used / s.system.disk_total) * 100}
-                    />
-                    <div className="uptime">
-                      <Clock3 size={14} />
-                      <span>Время работы панели</span>
-                      <strong>{ago(s.system.uptime)}</strong>
-                    </div>
-                  </section>
+                      <Resource
+                        icon={Cpu}
+                        label="Процессор"
+                        text={`${s.system.cpu.toFixed(1)}%`}
+                        pct={s.system.cpu}
+                        sub={`${s.system.cores} логических ядер`}
+                      />
+                      <Resource
+                        icon={Database}
+                        label="Оперативная память"
+                        text={`${bytes(s.system.ram_used)} / ${bytes(s.system.ram_total)}`}
+                        pct={(s.system.ram_used / s.system.ram_total) * 100}
+                      />
+                      <Resource
+                        icon={HardDrive}
+                        label="Дисковое пространство"
+                        text={`${bytes(s.system.disk_used)} / ${bytes(s.system.disk_total)}`}
+                        pct={(s.system.disk_used / s.system.disk_total) * 100}
+                      />
+                      <div className="uptime">
+                        <Clock3 size={14} />
+                        <span>Время работы панели</span>
+                        <strong>{ago(s.system.uptime)}</strong>
+                      </div>
+                    </section>
+                  )}
                 </div>
               </>
             )}
@@ -1089,6 +1206,7 @@ function App() {
                   <NodeTable
                     nodes={s.nodes}
                     cores={s.cores}
+                    owner={owner}
                     onRoutes={(node) => setEditingChannels({ node })}
                     onEdit={setEditingNode}
                     onCheck={check}
@@ -1096,7 +1214,7 @@ function App() {
                       setRemove({ kind: "nodes", id: n.id, name: n.name })
                     }
                   />
-                  {!s.nodes.length && (
+                  {owner && !s.nodes.length && (
                     <Empty
                       title="Подключите первый узел"
                       text="Запустите Go-ноду и добавьте её IP-адрес, API-ключ и сертификат."
@@ -1290,8 +1408,8 @@ function App() {
                                 </Badge>
                               </td>
                               <td>{t.ping_ms.toFixed(1)} мс</td>
-                              <td>{t.active}</td>
-                              <td>{t.total}</td>
+                              <td>{t.active ?? "—"}</td>
+                              <td>{t.total ?? "—"}</td>
                               <td>
                                 {t.load_valid
                                   ? t.load.toFixed(2)
@@ -1346,6 +1464,7 @@ function App() {
                   <NodeTable
                     nodes={nodes}
                     cores={s.cores}
+                    owner={owner}
                     onEdit={setEditingNode}
                     onRoutes={(node) => setEditingChannels({ node })}
                     onCheck={check}
@@ -1384,7 +1503,7 @@ function App() {
             <footer className="page-footer">
               <span>
                 <Waves size={13} /> Vexus Balancer{" "}
-                <span className="muted">v0.2.1</span>
+                <span className="muted">v0.3.0</span>
               </span>
               <span>
                 <span className="status-dot" /> Панель подключена{" "}
@@ -1393,7 +1512,7 @@ function App() {
           </div>
         </main>
       </div>
-      {editingNode && (
+      {owner && editingNode && (
         <NodeEditor
           initial={editingNode}
           onClose={() => setEditingNode(null)}
@@ -1497,7 +1616,7 @@ function App() {
           )}
         </Modal>
       )}
-      {guide && (
+      {owner && guide && (
         <GuiDialog
           title="Подключение ноды"
           subtitle="Установите ноду на сервере и добавьте её в панель"
@@ -1619,6 +1738,7 @@ function NodeTable({
   onRoutes,
   onCheck,
   onDelete,
+  owner = true,
 }: {
   nodes: Node[];
   cores: Core[];
@@ -1626,6 +1746,7 @@ function NodeTable({
   onRoutes: (n: Node) => void;
   onCheck: (n: Node) => void;
   onDelete: (n: Node) => void;
+  owner?: boolean;
 }) {
   return (
     <div className="table-wrap">
@@ -1651,11 +1772,19 @@ function NodeTable({
                       <Server size={18} />
                     </div>
                     <div>
-                      <button className="name-button" onClick={() => onEdit(n)}>
-                        {n.name}
-                      </button>
+                      {owner ? (
+                        <button
+                          className="name-button"
+                          onClick={() => onEdit(n)}
+                        >
+                          {n.name}
+                        </button>
+                      ) : (
+                        <strong>{n.name}</strong>
+                      )}
                       <small className="mono">
-                        {n.address}:{n.port}
+                        {n.address}
+                        {owner ? `:${n.port}` : ""}
                       </small>
                     </div>
                   </div>
@@ -1699,26 +1828,38 @@ function NodeTable({
                 </td>
                 <td>
                   <strong className="tabular">
-                    {(n.status?.active || 0).toLocaleString("ru")}
+                    {n.status?.active === undefined
+                      ? "—"
+                      : n.status.active.toLocaleString("ru")}
                   </strong>
                   <small>
-                    {(n.status?.total || 0).toLocaleString("ru")} за всё время
+                    {n.status?.total === undefined
+                      ? "—"
+                      : n.status.total.toLocaleString("ru")}{" "}
+                    за всё время
                   </small>
                 </td>
                 <td>
                   <strong className="tabular">
-                    {bytes(
-                      (n.status?.bytes_in || 0) + (n.status?.bytes_out || 0),
-                    )}
+                    {n.status?.bytes_in === undefined ||
+                    n.status?.bytes_out === undefined
+                      ? "—"
+                      : bytes(
+                          (n.status?.bytes_in || 0) +
+                            (n.status?.bytes_out || 0),
+                        )}
                   </strong>
-                  <small>
-                    <span className="green-text">
-                      ↓ {bytes(n.status?.bytes_in)}
-                    </span>{" "}
-                    <span className="blue-text">
-                      ↑ {bytes(n.status?.bytes_out)}
-                    </span>
-                  </small>
+                  {n.status?.bytes_in !== undefined &&
+                    n.status?.bytes_out !== undefined && (
+                      <small>
+                        <span className="green-text">
+                          ↓ {bytes(n.status?.bytes_in)}
+                        </span>{" "}
+                        <span className="blue-text">
+                          ↑ {bytes(n.status?.bytes_out)}
+                        </span>
+                      </small>
+                    )}
                 </td>
                 <td>
                   <span className="poll-cell">
@@ -1732,32 +1873,34 @@ function NodeTable({
                   </small>
                 </td>
                 <td>
-                  <div className="row-actions">
-                    <button
-                      className="icon-btn"
-                      title="Проверить статус"
-                      aria-label={"Проверить " + n.name}
-                      onClick={() => onCheck(n)}
-                    >
-                      <RefreshCw size={15} />
-                    </button>
-                    <button
-                      className="icon-btn"
-                      title="Настройки"
-                      aria-label={"Настроить " + n.name}
-                      onClick={() => onEdit(n)}
-                    >
-                      <Settings2 size={15} />
-                    </button>
-                    <button
-                      className="icon-btn danger"
-                      title="Удалить"
-                      aria-label={"Удалить " + n.name}
-                      onClick={() => onDelete(n)}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
+                  {owner && (
+                    <div className="row-actions">
+                      <button
+                        className="icon-btn"
+                        title="Проверить статус"
+                        aria-label={"Проверить " + n.name}
+                        onClick={() => onCheck(n)}
+                      >
+                        <RefreshCw size={15} />
+                      </button>
+                      <button
+                        className="icon-btn"
+                        title="Настройки"
+                        aria-label={"Настроить " + n.name}
+                        onClick={() => onEdit(n)}
+                      >
+                        <Settings2 size={15} />
+                      </button>
+                      <button
+                        className="icon-btn danger"
+                        title="Удалить"
+                        aria-label={"Удалить " + n.name}
+                        onClick={() => onDelete(n)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  )}
                 </td>
               </tr>
               {(n.status?.sync_error || n.status?.error) && (
