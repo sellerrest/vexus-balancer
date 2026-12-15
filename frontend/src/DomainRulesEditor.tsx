@@ -278,10 +278,6 @@ export default function DomainRulesEditor({
               <strong>
                 <ShieldCheck size={15} /> Ограничения канала
               </strong>
-              <p>
-                SNI: {policy.allowed_sni.join(", ") || "не разрешены"}
-                {policy.allow_no_sni ? " · HTTP без SNI разрешён" : ""}
-              </p>
               {channel.listener.mode === "l7-http" && (
                 <>
                   <p>

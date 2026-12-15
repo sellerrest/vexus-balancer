@@ -135,6 +135,7 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
     await policy
       .getByLabel("Входящий канал для клиента", { exact: true })
       .selectOption(node.id + "/" + first);
+    await policy.getByLabel("Разрешённые SNI", { exact: true }).fill("client-one.example\n*.client-two.example");
     await policy
       .getByRole("button", { name: "Разрешить заголовок", exact: true })
       .click();
@@ -172,7 +173,7 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
     await expect(
       tenant.getByRole("heading", { name: "Панель управления" }),
     ).toBeVisible();
-    await expect(tenant.locator("nav").getByRole("button")).toHaveCount(2);
+    await expect(tenant.locator("nav").getByRole("button")).toHaveCount(3);
     await expect(tenant.getByRole("button", { name: "Узлы", exact: true })).toHaveCount(0);
     await expect(tenant.getByText("Состояние узлов", { exact: false })).toHaveCount(0);
     await expect(tenant.getByText(node.name, { exact: true })).toHaveCount(0);
@@ -214,10 +215,25 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
       path: resolve("..", "screenshots", "25-tenant-dashboard.png"),
       fullPage: true,
     });
+    await tenant.locator("nav").getByRole("button", { name: "Разрешённые SNI", exact: true }).click();
+    const allowed = tenant.getByRole("region", { name: "Список разрешённых SNI" });
+    await expect(allowed.getByRole("list", { name: "Разрешённые домены" }).getByRole("listitem")).toHaveCount(2);
+    await allowed.getByRole("searchbox", { name: "Поиск разрешённых SNI" }).fill("client-two");
+    await expect(allowed.getByRole("listitem")).toHaveCount(1);
+    await expect(allowed.getByRole("listitem")).toContainText("*.client-two.example");
+    await allowed.getByRole("searchbox", { name: "Поиск разрешённых SNI" }).fill("not-in-allowlist");
+    await expect(allowed.getByText("По вашему запросу ничего не найдено.")).toBeVisible();
+    await allowed.getByRole("searchbox", { name: "Поиск разрешённых SNI" }).fill("");
+    await tenant.setViewportSize({ width: 320, height: 850 });
+    expect(await tenant.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await tenant.setViewportSize({ width: 1440, height: 1100 });
+    await tenant.locator("nav").getByRole("button", { name: "Главная", exact: true }).click();
     await ownGraph
       .getByRole("button", { name: "Настроить Любой SNI", exact: true })
       .click();
     const rules = tenant.getByRole("dialog", { name: "Домены и цели" });
+    await expect(rules.locator(".tenant-policy")).not.toContainText("client-one.example");
+    await expect(rules.locator(".tenant-policy")).not.toContainText("*.client-two.example");
     await expect(rules.locator(".domain-dialog-header")).not.toContainText("127.0.0.1:19081");
     await expect(
       rules.getByText("Ограничения канала", { exact: true }),

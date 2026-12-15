@@ -44,6 +44,7 @@ import GuiDialog from "./GuiDialog";
 import { channelFor } from "./routing";
 import "./unified.css";
 import UsersPanel from "./UsersPanel";
+import AllowedSNI from "./AllowedSNI";
 import "./users.css";
 
 const uid = () =>
@@ -831,6 +832,7 @@ function App() {
     { name: "Статистика", icon: Activity },
     ...(owner ? [{ name: "Узлы", icon: Network, count: s.nodes.length }] : []),
     ...(owner ? [{ name: "Клиенты", icon: UsersRound }] : []),
+    ...(!owner ? [{ name: "Разрешённые SNI", icon: ShieldCheck }] : []),
   ];
   const descriptions: Record<string, string> = {
     Главная: owner ? "Обзор инфраструктуры и состояния балансировки" : "Ваши каналы, маршруты и целевые серверы",
@@ -839,6 +841,7 @@ function App() {
       ? "Подключение и мониторинг серверов балансировки"
       : "Узлы с выданными вам каналами",
     Клиенты: "Учётные записи, доступ к каналам и разрешённые параметры",
+    "Разрешённые SNI": "Домены и шаблоны, доступные для ваших маршрутов",
   };
   return (
     <>
@@ -1025,6 +1028,7 @@ function App() {
             {owner && page === "Клиенты" && (
               <UsersPanel state={s} onChanged={() => void load()} />
             )}
+            {!owner && page === "Разрешённые SNI" && <AllowedSNI state={s} />}
             {(page === "Главная" || page === "Статистика") && (
               <>
                 <div className="stats-grid">
