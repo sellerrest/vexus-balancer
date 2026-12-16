@@ -76,9 +76,9 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
         id: second,
         name: "E2E Other Port",
         bind: "127.0.0.1:19082",
-        mode: "l4-port",
+        mode: "l4-sni",
         protocol: "tcp",
-        routes: [{ backend_id: poolB.id }],
+        routes: [{ sni: "owner-l4.example", backend_id: poolB.id }],
       },
     ];
     const seeded = await page.request.put("/api/node-routing/local-demo", {
@@ -298,6 +298,32 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
       },
     );
     expect(revokedAttempt.status()).toBe(404);
+    const l4Grant = await page.request.put("/api/access/local-demo/" + second, {
+      headers,
+      data: { user_id: credentials.id, policy: {
+        allowed_sni: ["client-l4.example"], allowed_schemes: ["https"],
+        allowed_alpn: ["h2"], allow_private_targets: true,
+      } },
+    });
+    expect(l4Grant.status()).toBe(200);
+    await tenant.getByRole("button", { name: "Обновить", exact: true }).click();
+    await ownGraph.locator(".topology-channel").filter({ hasText: "E2E Other Port" }).click();
+    await rules.getByRole("button", { name: "Добавить домен", exact: true }).click();
+    await rules.getByLabel("Адрес цели 1 правила 1", { exact: true }).fill("127.0.0.1");
+    await rules.getByLabel("Порт цели 1 правила 1", { exact: true }).fill("18080");
+    const l4Saved = tenant.waitForResponse((r) => r.url().endsWith("/api/channel-routes/local-demo/" + second) && r.request().method() === "PUT");
+    await rules.getByRole("button", { name: "Сохранить маршруты", exact: true }).click();
+    expect((await l4Saved).status()).toBe(200);
+    await expect(rules).not.toBeVisible();
+    const l4State = await (await tenant.request.get("/api/state")).json();
+    const l4 = l4State.cores.flatMap((c: any) => c.listeners).find((l: any) => l.id === second);
+    expect(l4.routes[0].sni).toBe("client-l4.example");
+    expect(l4.routes[0].alpn).toBe("auto");
+    expect(l4.routes[0].scheme).toBe("http");
+    const l4Owner = (await read()).cores.flatMap((c: any) => c.listeners).find((l: any) => l.id === second);
+    expect(l4Owner.routes[0].sni).toBe("owner-l4.example");
+    const revokeL4 = await page.request.delete("/api/access/local-demo/" + second, { headers });
+    expect(revokeL4.status()).toBe(200);
     await page.getByRole("button", { name: "Отозвать", exact: true }).click();
     await page
       .getByRole("dialog", { name: "Отозвать доступ к каналу?" })

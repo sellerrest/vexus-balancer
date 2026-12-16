@@ -721,10 +721,10 @@ export default function DomainRulesEditor({
                         key: uid(),
                         route: {
                           ...newRoute(backend.id),
-                          scheme: (policy?.allowed_schemes[0] ||
-                            "http") as Route["scheme"],
-                          alpn: (policy?.allowed_alpn[0] ||
-                            "auto") as Route["alpn"],
+                          ...(channel.listener.mode === "l7-http" ? {
+                            scheme: (policy?.allowed_schemes[0] || "http") as Route["scheme"],
+                            alpn: (policy?.allowed_alpn[0] || "auto") as Route["alpn"],
+                          } : {}),
                           sni: policy?.allowed_sni[0] || "",
                         },
                         backend,
