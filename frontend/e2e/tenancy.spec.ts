@@ -136,6 +136,7 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
       .getByLabel("Входящий канал для клиента", { exact: true })
       .selectOption(node.id + "/" + first);
     await policy.getByLabel("Разрешённые SNI", { exact: true }).fill("client-one.example\n*.client-two.example");
+    await policy.getByLabel("Лимит скорости канала, Мбит/с", { exact: true }).fill("20");
     await policy
       .getByRole("button", { name: "Разрешить заголовок", exact: true })
       .click();
@@ -202,6 +203,7 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
     expect(tenantState.system).toBeNull();
     expect("certificate" in tenantState.nodes[0]).toBe(false);
     expect(tenantState.nodes[0].name).toBe("Выданные каналы");
+    expect(tenantState.access[0].policy.bandwidth_mbps).toBe(20);
     expect((await tenant.request.get("/api/users")).status()).toBe(403);
     expect(
       (
@@ -232,6 +234,8 @@ test("owner grants a channel, tenant isolation and policy enforcement, revoke ac
       .getByRole("button", { name: "Настроить Любой SNI", exact: true })
       .click();
     const rules = tenant.getByRole("dialog", { name: "Домены и цели" });
+    await expect(rules.locator(".tenant-policy")).toContainText("20 Мбит/с в каждую сторону");
+    await expect(rules.getByLabel("Лимит скорости канала, Мбит/с", { exact: true })).toHaveCount(0);
     await expect(rules.locator(".tenant-policy")).not.toContainText("client-one.example");
     await expect(rules.locator(".tenant-policy")).not.toContainText("*.client-two.example");
     await expect(rules.locator(".domain-dialog-header")).not.toContainText("127.0.0.1:19081");

@@ -91,12 +91,12 @@ func (e *Engine) proxyTCP(c net.Conn, s *Snapshot, g *Group) {
 			return
 		}
 	}
-	backend, ok := selectRoute(g, sni, nil)
+	route, ok := matchRoute(g, sni, nil)
 	if !ok {
 		e.errors.Add(1)
 		return
 	}
-	target, state, err := e.choose(s, backend, clientIP(c.RemoteAddr().String()), "tcp")
+	target, state, err := e.choose(s, route.BackendID, clientIP(c.RemoteAddr().String()), "tcp")
 	if err != nil {
 		e.errors.Add(1)
 		return
@@ -107,6 +107,7 @@ func (e *Engine) proxyTCP(c net.Conn, s *Snapshot, g *Group) {
 		e.errors.Add(1)
 		return
 	}
+	upstream = e.shapeConn(upstream, route.RateGroup)
 	defer upstream.Close()
 	if target.ProxyProtocol != "" && target.ProxyProtocol != "none" {
 		_ = upstream.SetWriteDeadline(time.Now().Add(10 * time.Second))
@@ -130,7 +131,7 @@ func (e *Engine) proxyTCP(c net.Conn, s *Snapshot, g *Group) {
 	go func() {
 		defer wg.Done()
 		_, err := copyStream(countedWriter{upstream, func(n int64) { e.in.Add(n); state.BytesIn.Add(n) }}, c)
-		if v, ok := upstream.(*net.TCPConn); ok {
+		if v, ok := upstream.(interface{ CloseWrite() error }); ok {
 			_ = v.CloseWrite()
 		}
 		if err != nil {
@@ -190,6 +191,9 @@ type udpSession struct {
 	conn   net.Conn
 	remote *net.UDPAddr
 	state  *targetState
+	shaper *trafficShaper
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func (e *Engine) serveUDP(b *binding) {
@@ -213,12 +217,12 @@ func (e *Engine) serveUDP(b *binding) {
 				b.mu.Unlock()
 				continue
 			}
-			backend, ok := selectRoute(g, "", nil)
+			route, ok := matchRoute(g, "", nil)
 			if !ok {
 				b.mu.Unlock()
 				continue
 			}
-			target, state, err := e.choose(s, backend, remote.IP.String(), "udp")
+			target, state, err := e.choose(s, route.BackendID, remote.IP.String(), "udp")
 			if err != nil {
 				e.errors.Add(1)
 				b.mu.Unlock()
@@ -231,13 +235,15 @@ func (e *Engine) serveUDP(b *binding) {
 				b.mu.Unlock()
 				continue
 			}
-			session := &udpSession{conn, remote, state}
+			ctx, cancel := context.WithCancel(context.Background())
+			session := &udpSession{conn: conn, remote: remote, state: state, shaper: e.shaper(route.RateGroup), ctx: ctx, cancel: cancel}
 			b.sessions.Store(key, session)
 			b.count.Add(1)
 			b.mu.Unlock()
 			value = session
 			go func(key string, session *udpSession) {
 				defer func() {
+					session.cancel()
 					_ = session.conn.Close()
 					b.sessions.Delete(key)
 					e.release(session.state)
@@ -252,6 +258,11 @@ func (e *Engine) serveUDP(b *binding) {
 					if err != nil {
 						return
 					}
+					if session.shaper != nil {
+						if err := session.shaper.outgoing.wait(session.ctx, n); err != nil {
+							return
+						}
+					}
 					n, err = b.udp.WriteToUDP(response[:n], session.remote)
 					if err != nil {
 						return
@@ -262,6 +273,11 @@ func (e *Engine) serveUDP(b *binding) {
 			}(key, session)
 		}
 		session := value.(*udpSession)
+		if session.shaper != nil {
+			if err := session.shaper.incoming.wait(session.ctx, n); err != nil {
+				continue
+			}
+		}
 		_ = session.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		written, err := session.conn.Write(buffer[:n])
 		if err != nil {
@@ -297,6 +313,7 @@ type pinnedRoute struct {
 
 type transportKey struct {
 	scheme, alpn, serverName string
+	rateGroup                string
 	insecure                 bool
 	target                   *targetState
 }
@@ -323,10 +340,10 @@ func (e *Engine) upstreamTransport(route Route, websocket bool, target *targetSt
 	if websocket {
 		alpn = "h1"
 	}
-	if scheme == "http" && alpn != "h2" && target == nil {
+	if scheme == "http" && alpn != "h2" && target == nil && route.RateGroup == "" {
 		return e.transport
 	}
-	key := transportKey{scheme: scheme, alpn: alpn, target: target}
+	key := transportKey{scheme: scheme, alpn: alpn, target: target, rateGroup: route.RateGroup}
 	if scheme == "https" {
 		key.serverName = route.TLSServerName
 		key.insecure = route.TLSVerify != nil && !*route.TLSVerify
@@ -347,7 +364,7 @@ func (e *Engine) upstreamTransport(route Route, websocket bool, target *targetSt
 			}
 			// Meter below upstream TLS; pools are isolated per target so an idle
 			// connection cannot attribute another pool's traffic to this one.
-			return &meteredConn{conn, &target.BytesOut, &target.BytesIn}, nil
+			return &meteredConn{e.shapeConn(conn, route.RateGroup), &target.BytesOut, &target.BytesIn}, nil
 		}
 	}
 	protocols := new(http.Protocols)

@@ -297,6 +297,7 @@ export default function DomainRulesEditor({
                 </>
               )}
               <small>
+                {(policy.bandwidth_mbps ?? 0) > 0 && <>Скорость: до {policy.bandwidth_mbps} Мбит/с в каждую сторону. </>}
                 До {policy.max_routes} маршрутов и {policy.max_targets} целей.
                 Цели —{" "}
                 {policy.allow_private_targets

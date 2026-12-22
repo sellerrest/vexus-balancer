@@ -24,6 +24,8 @@ test("domain graph opens atomic rule editor, preserves shared pools and fits mob
   );
   const headers = { "X-Vexus-Request": "panel" };
   const initialIDs = new Set(original.backends.map((b: any) => b.id));
+  const sourceRoute = core.listeners.find((l: any) => l.id === "sni-demo").routes[0];
+  const addedTarget = original.backends.find((b: any) => b.id === sourceRoute.backend_id).targets.length + 1;
   try {
     const graph = page.getByRole("region", { name: "Схема маршрутизации" });
     await graph.getByRole("button", { name: "Развернуть схему" }).click();
@@ -50,10 +52,10 @@ test("domain graph opens atomic rule editor, preserves shared pools and fits mob
       .first()
       .click();
     await editor
-      .getByLabel("Адрес цели 2 правила 1", { exact: true })
+      .getByLabel(`Адрес цели ${addedTarget} правила 1`, { exact: true })
       .fill("127.0.0.1");
     await editor
-      .getByLabel("Порт цели 2 правила 1", { exact: true })
+      .getByLabel(`Порт цели ${addedTarget} правила 1`, { exact: true })
       .fill("18444");
     await expect(
       editor.getByLabel("PROXY цели 1 правила 1", { exact: true }),

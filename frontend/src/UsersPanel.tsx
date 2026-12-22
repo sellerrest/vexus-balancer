@@ -45,6 +45,7 @@ const defaultPolicy = (): ChannelPolicy => ({
   algorithms: algorithmOptions.map((a) => a[0]),
   max_routes: 32,
   max_targets: 32,
+  bandwidth_mbps: 0,
   allow_insecure_tls: false,
   allow_proxy_protocol: false,
   allow_private_targets: false,
@@ -815,6 +816,12 @@ function PolicyEditor({
           )}
           <div className="policy-section">
             <h3>Алгоритмы и лимиты</h3>
+            <label className="domain-field">
+              Скорость канала, Мбит/с
+              <input aria-label="Лимит скорости канала, Мбит/с" type="number" min={0} max={1000000} step="any" required
+                value={policy.bandwidth_mbps ?? 0} onChange={(e) => set({ bandwidth_mbps: Number(e.target.value) })} />
+              <small>0 — без ограничения. Например, 20 даёт до 20 Мбит/с на приём и до 20 Мбит/с на отдачу независимо. Лимит общий для всех соединений клиента в этом канале. Требуется нода v0.4.0.</small>
+            </label>
             <div className="policy-checks">
               {algorithmOptions.map(([v, label]) => (
                 <label key={v}>

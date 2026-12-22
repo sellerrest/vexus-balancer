@@ -78,6 +78,7 @@ class ChannelPolicy(BaseModel):
     algorithms: list[str] = Field(default_factory=lambda: list(ALGORITHMS), min_length=1, max_length=6)
     max_routes: int = Field(default=32, ge=1, le=256)
     max_targets: int = Field(default=32, ge=1, le=256)
+    bandwidth_mbps: float = Field(default=0, ge=0, le=1_000_000, allow_inf_nan=False)
     allow_insecure_tls: bool = False
     allow_proxy_protocol: bool = False
     allow_private_targets: bool = False
@@ -85,6 +86,8 @@ class ChannelPolicy(BaseModel):
     @model_validator(mode='after')
     def valid(self):
         self.allowed_sni = list(dict.fromkeys(dns_pattern(s) for s in self.allowed_sni))
+        if 0 < self.bandwidth_mbps < 0.01:
+            raise ValueError('Минимальная ограниченная скорость — 0.01 Мбит/с; 0 отключает лимит')
         for values, supported in [(self.allowed_alpn, ['h1', 'h2']), (self.allowed_schemes, ['http', 'https']), (self.algorithms, ALGORITHMS)]:
             if len(set(values)) != len(values) or any(v not in supported for v in values):
                 raise ValueError('Неизвестный или повторяющийся протокол / алгоритм')

@@ -230,7 +230,9 @@ class Node(BaseModel):
 @locked
 def compile_config(node):
     core = Core(**find('cores', node['core_id'])).model_dump() if node['core_id'] else {'listeners': []}
-    policies = {g['listener_id']: ChannelPolicy(**g['policy']) for g in accounts.grants(node_id=node.get('id'))} if node.get('id') else {}
+    grants = {g['listener_id']: g for g in accounts.grants(node_id=node.get('id'))} if node.get('id') else {}
+    policies = {identity: ChannelPolicy(**g['policy']) for identity, g in grants.items()}
+    limits = {rate_group(g): policies[identity].bandwidth_mbps for identity, g in grants.items()}
     listeners = []
     for raw in core['listeners']:
         item = dict(raw)
@@ -239,6 +241,10 @@ def compile_config(node):
             item['routes'] = [dict(r, allowed_alpn=policy.allowed_alpn,
                 alpn=policy.allowed_alpn[0] if r['alpn'] == 'auto' and len(policy.allowed_alpn) == 1 else r['alpn'])
                 if route_in_scope(Route(**r), item['mode'], policy) else r for r in item['routes']]
+        if item['id'] in grants:
+            policy = policies[item['id']]
+            group = rate_group(grants[item['id']])
+            item['routes'] = [dict(r, rate_group=group) if route_in_scope(Route(**r), item['mode'], policy) else r for r in item['routes']]
         # Also normalize configurations saved before input normalization existed.
         item['cert_file'] = item['cert_file'].strip()
         item['key_file'] = item['key_file'].strip()
@@ -256,7 +262,7 @@ def compile_config(node):
                 raise ValueError(f'Не удалось загрузить сертификат на панели: {exc}') from exc
         listeners.append(item)
     used = {r['backend_id'] for l in listeners for r in l['routes']}
-    return {'listeners': listeners, 'backends': [b for b in all_objects('backends') if b['id'] in used]}
+    return {'listeners': listeners, 'backends': [b for b in all_objects('backends') if b['id'] in used], 'traffic_limits': limits}
 
 
 def require_node_features(config, version):
@@ -264,6 +270,8 @@ def require_node_features(config, version):
                    any(r['scheme'] == 'https' or r['alpn'] != 'auto' for r in l['routes'])) for l in config['listeners'])
     match = re.match(r'^v?(\d+)\.(\d+)\.(\d+)', version)
     parsed = tuple(map(int, match.groups())) if match else (0, 0, 0)
+    if parsed < (0, 4, 0) and any(value > 0 for value in config.get('traffic_limits', {}).values()):
+        raise ValueError('Для ограничения скорости обновите ноду до v0.4.0')
     if parsed < (0, 3, 0) and any(r.get('allowed_alpn') for l in config['listeners'] for r in l['routes']):
         raise ValueError('Для политики ALPN клиентских каналов обновите ноду до v0.3.0')
     if required and parsed < (0, 1, 2):
@@ -293,7 +301,7 @@ async def sync_node(node, force=False):
                     require_node_features(config, status.get('version', '0.0.0'))
                     revision = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
                     status['desired_revision'] = revision
-                    if force or status.get('revision') != revision:
+                    if force or status.get('revision') != revision or status.get('version') != previous.get('version'):
                         response = await client.put('/v1/config', json={**config, 'revision': revision})
                         if response.status_code != 200:
                             raise ValueError(response.text)
@@ -344,7 +352,7 @@ async def lifespan(app):
     LOOP = None
 
 
-app = FastAPI(title='Vexus Balancer', version='0.3.0', lifespan=lifespan)
+app = FastAPI(title='Vexus Balancer', version='0.4.0', lifespan=lifespan)
 
 
 class RequestBodyLimit:
@@ -1039,7 +1047,15 @@ def require_exclusive_binding(node_id, listener, core):
         raise HTTPException(422, 'Перед выдачей доступа объедините правила этого порта в один входящий канал')
 
 
-def require_policy_node(node_id, listener):
+def rate_group(grant):
+    return 'channel-' + hashlib.sha256(f"{grant['user_id']}|{grant['node_id']}|{grant['listener_id']}".encode()).hexdigest()
+
+
+def require_policy_node(node_id, listener, policy=None):
+    if policy and policy.bandwidth_mbps > 0:
+        match = re.match(r'^v?(\d+)\.(\d+)\.(\d+)', statuses.get(node_id, {}).get('version', ''))
+        if not match or tuple(map(int, match.groups())) < (0, 4, 0):
+            raise HTTPException(422, 'Для ограничения скорости обновите ноду до v0.4.0 и проверьте её статус')
     if listener.mode == 'l7-http':
         match = re.match(r'^v?(\d+)\.(\d+)\.(\d+)', statuses.get(node_id, {}).get('version', ''))
         if not match or tuple(map(int, match.groups())) < (0, 3, 0):
@@ -1054,7 +1070,7 @@ def assign_channel(node_id: str, listener_id: str, item: GrantUpdate):
         raise HTTPException(404, 'Пользователь не найден')
     node, core, listener = channel_record(node_id, listener_id)
     require_exclusive_binding(node_id, listener, core)
-    require_policy_node(node_id, listener)
+    require_policy_node(node_id, listener, item.policy)
     delegated = scoped_listener(listener, {'policy': item.policy.model_dump()})
     backends = channel_backends(delegated)
     try:

@@ -773,7 +773,7 @@ function App() {
           </div>
         </form>
         <span className="login-footer">
-          Vexus Balancer · Control plane v0.3.0
+          Vexus Balancer · Control plane v0.4.0
         </span>
       </div>
     );
@@ -863,7 +863,7 @@ function App() {
             </div>
             <div>
               <strong>
-                VEXUS<span className="version">v0.3.0</span>
+                VEXUS<span className="version">v0.4.0</span>
               </strong>
               <small>BALANCER CONTROL</small>
             </div>
@@ -1516,7 +1516,7 @@ function App() {
             <footer className="page-footer">
               <span>
                 <Waves size={13} /> Vexus Balancer{" "}
-                <span className="muted">v0.3.0</span>
+                <span className="muted">v0.4.0</span>
               </span>
               <span>
                 <span className="status-dot" /> Панель подключена{" "}

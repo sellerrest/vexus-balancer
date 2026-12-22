@@ -354,6 +354,30 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(status['channels']['a']['rx_mbps'],1.6)
         self.assertNotIn('99999',response.text)
 
+    def test_channel_shaping_is_owner_only_scoped_and_version_gated(self):
+        from backend.main import find, rate_group, accounts
+        self.owner.put('/api/backends/private-shape',json={'name':'owner','targets':[{'id':'p','address':'1.1.1.1:443'}]}).raise_for_status()
+        core=find('cores',find('nodes','node')['core_id'])
+        core['listeners'][0]['routes'].append({'sni':'reserved.owner','backend_id':'private-shape'})
+        self.owner.put('/api/cores/'+core['id'],json=core).raise_for_status()
+        policy={**self.policy,'bandwidth_mbps':20}
+        self.assertEqual(self.owner.put('/api/access/node/a',json={'user_id':self.alice['id'],'policy':policy}).status_code,422)
+        self.statuses['node']['version']='0.4.0'
+        self.owner.put('/api/access/node/a',json={'user_id':self.alice['id'],'policy':policy}).raise_for_status()
+        cfg=compile_config(find('nodes','node'));group=rate_group(accounts.grant('node','a'))
+        routes=next(l for l in cfg['listeners'] if l['id']=='a')['routes']
+        self.assertEqual(cfg['traffic_limits'][group],20)
+        self.assertEqual(routes[0]['rate_group'],group)
+        self.assertNotIn('rate_group',routes[1])
+        with self.assertRaises(ValueError):require_node_features(cfg,'0.3.0')
+        require_node_features(cfg,'0.4.0')
+        body=self.payload(self.a);body['bandwidth_mbps']=0
+        self.assertEqual(self.a.put('/api/channel-routes/node/a',json=body).status_code,422)
+        policy['bandwidth_mbps']=30
+        self.owner.put('/api/access/node/a',json={'user_id':self.alice['id'],'policy':policy}).raise_for_status()
+        self.assertEqual(rate_group(accounts.grant('node','a')),group)
+        self.assertEqual(compile_config(find('nodes','node'))['traffic_limits'][group],30)
+
     def test_direct_api_calls_cannot_change_other_tenants_or_owner_settings(self):
         body=self.payload(self.a)
         for path in ['/api/nodes/node','/api/cores/core','/api/backends/pool','/api/node-routing/node','/api/users/test']:

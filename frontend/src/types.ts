@@ -114,6 +114,7 @@ export type ChannelPolicy = {
   algorithms: string[];
   max_routes: number;
   max_targets: number;
+  bandwidth_mbps?: number;
   allow_insecure_tls: boolean;
   allow_proxy_protocol: boolean;
   allow_private_targets: boolean;

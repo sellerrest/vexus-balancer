@@ -17,6 +17,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -45,6 +46,7 @@ type Backend struct {
 	Targets   []Target `json:"targets"`
 }
 type Route struct {
+	RateGroup     string            `json:"rate_group,omitempty"`
 	AllowedALPN   []string          `json:"allowed_alpn,omitempty"`
 	SNI           string            `json:"sni"`
 	Path          string            `json:"path"`
@@ -71,9 +73,10 @@ type Listener struct {
 	Routes       []Route  `json:"routes"`
 }
 type Config struct {
-	Revision  string     `json:"revision"`
-	Listeners []Listener `json:"listeners"`
-	Backends  []Backend  `json:"backends"`
+	TrafficLimits map[string]float64 `json:"traffic_limits,omitempty"`
+	Revision      string             `json:"revision"`
+	Listeners     []Listener         `json:"listeners"`
+	Backends      []Backend          `json:"backends"`
 }
 type certificateRoute struct {
 	names []string
@@ -113,6 +116,7 @@ type binding struct {
 	count     atomic.Int64
 }
 type Engine struct {
+	shapers    sync.Map
 	current    atomic.Pointer[Snapshot]
 	mu         sync.Mutex
 	bindings   map[string]*binding
@@ -146,6 +150,23 @@ func (e *Engine) state(b string, t Target) *targetState {
 	return v.(*targetState)
 }
 func validate(c Config) (*Snapshot, error) {
+	limits := make(map[string]float64, len(c.TrafficLimits))
+	for group, mbps := range c.TrafficLimits {
+		if group == "" || len(group) > 128 || math.IsNaN(mbps) || math.IsInf(mbps, 0) || mbps < 0 || (mbps > 0 && mbps < 0.01) || mbps > 1_000_000 {
+			return nil, errors.New("invalid traffic limit")
+		}
+		limits[group] = mbps
+	}
+	c.TrafficLimits = limits
+	for _, listener := range c.Listeners {
+		for _, route := range listener.Routes {
+			if route.RateGroup != "" {
+				if _, ok := limits[route.RateGroup]; !ok {
+					return nil, errors.New("route traffic group is missing")
+				}
+			}
+		}
+	}
 	s := &Snapshot{Config: c, Groups: map[string]*Group{}, Backends: map[string]Backend{}}
 	for _, b := range c.Backends {
 		if b.ID == "" || len(b.Targets) == 0 {
@@ -340,6 +361,11 @@ func (e *Engine) apply(c Config, persist bool) error {
 			rollback()
 			return err
 		}
+	}
+	for group, mbps := range s.Config.TrafficLimits {
+		shaper := e.shaper(group)
+		shaper.incoming.set(mbps)
+		shaper.outgoing.set(mbps)
 	}
 	e.current.Store(s)
 	for key, b := range e.bindings {
@@ -605,7 +631,7 @@ func (e *Engine) status() map[string]any {
 	}
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
-	return map[string]any{"revision": snapshot.Config.Revision, "uptime": time.Since(e.started).Seconds(), "active": e.active.Load(), "total": e.total.Load(), "bytes_in": e.in.Load(), "bytes_out": e.out.Load(), "errors": e.errors.Load(), "listeners": len(snapshot.Groups), "targets": targets, "memory": memory.Alloc, "goroutines": runtime.NumGoroutine(), "version": "0.3.0"}
+	return map[string]any{"revision": snapshot.Config.Revision, "uptime": time.Since(e.started).Seconds(), "active": e.active.Load(), "total": e.total.Load(), "bytes_in": e.in.Load(), "bytes_out": e.out.Load(), "errors": e.errors.Load(), "listeners": len(snapshot.Groups), "targets": targets, "memory": memory.Alloc, "goroutines": runtime.NumGoroutine(), "version": "0.4.0"}
 }
 
 func bootstrap(dir, ip string, extraIPs ...string) (tls.Certificate, string, string, error) {
