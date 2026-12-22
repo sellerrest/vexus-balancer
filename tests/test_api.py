@@ -15,6 +15,20 @@ def tearDownModule():
 
 
 class PanelTests(unittest.TestCase):
+    def test_megabits_rates_and_restart_handling(self):
+        from backend.main import add_rates
+        previous={'online':True,'uptime':100,'_sample_ts':10,'checked_at':0,'bytes_in':1_000_000,'bytes_out':2_000_000,
+          'targets':{'one':{'bytes_in':100,'bytes_out':200}}}
+        status={'online':True,'uptime':105,'bytes_in':2_000_000,'bytes_out':4_000_000,
+          'targets':{'one':{'bytes_in':1_000_100,'bytes_out':2_000_200}}}
+        add_rates(status,previous,15)
+        self.assertEqual(status['rx_mbps'],1.6)
+        self.assertEqual(status['tx_mbps'],3.2)
+        self.assertEqual(status['targets']['one']['rx_mbps'],1.6)
+        first={'bytes_in':10};add_rates(first,{},15);self.assertNotIn('rx_mbps',first)
+        restart={'uptime':1,'bytes_in':100};add_rates(restart,previous,20);self.assertNotIn('rx_mbps',restart)
+        reset={'uptime':110,'bytes_in':100};add_rates(reset,previous,20);self.assertEqual(reset['rx_mbps'],0)
+
     def test_large_sni_allowlist(self):
         from backend.access import ChannelPolicy, permitted_pattern
         from pydantic import ValidationError
@@ -322,6 +336,23 @@ class TenantTests(unittest.TestCase):
         self.assertEqual(len(state['backends']),1)
         self.assertNotEqual(state['backends'][0]['id'],self.b.get('/api/state').json()['backends'][0]['id'])
         self.assertNotIn('memory',state['nodes'][0]['status'])
+
+    def test_client_rates_exclude_other_channels(self):
+        from backend.main import find
+        core=find('cores',find('nodes','node')['core_id'])
+        self.statuses['node'].update(rx_mbps=99999,tx_mbps=99999)
+        for listener in core['listeners']:
+            for route in listener['routes']:
+                pool=find('backends',route['backend_id'])
+                for target in pool['targets']:
+                    key=pool['id']+'|'+target['id']+'|'+target['address']
+                    self.statuses['node']['targets'][key]={'backend_id':pool['id'],'target_id':target['id'],'address':target['address'],
+                      'rx_mbps':1.6 if listener['id']=='a' else 99999,'tx_mbps':3.2 if listener['id']=='a' else 99999}
+        response=self.a.get('/api/state');response.raise_for_status();status=response.json()['nodes'][0]['status']
+        self.assertEqual(status['rx_mbps'],1.6)
+        self.assertEqual(status['tx_mbps'],3.2)
+        self.assertEqual(status['channels']['a']['rx_mbps'],1.6)
+        self.assertNotIn('99999',response.text)
 
     def test_direct_api_calls_cannot_change_other_tenants_or_owner_settings(self):
         body=self.payload(self.a)

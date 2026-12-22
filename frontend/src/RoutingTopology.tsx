@@ -19,11 +19,8 @@ import {
   type Health,
 } from "./topology";
 import "./topology.css";
+import { formatMbps } from "./metrics";
 
-const formatBytes = (n: number) => {
-  const unit = n > 1024 ** 3 ? 3 : n > 1024 ** 2 ? 2 : n > 1024 ? 1 : 0;
-  return `${(n / 1024 ** unit).toFixed(unit ? 1 : 0)} ${["B", "KB", "MB", "GB"][unit]}`;
-};
 type Mode = "Состояние" | "Онлайн" | "Трафик";
 export default function RoutingTopology({
   state,
@@ -346,10 +343,7 @@ export default function RoutingTopology({
                       ? `${row.channel.node.status?.active ?? "—"} соед.`
                       : mode === "Трафик"
                         ? row.channel.node.status?.online
-                          ? formatBytes(
-                              (row.channel.node.status.bytes_in || 0) +
-                                (row.channel.node.status.bytes_out || 0),
-                            )
+                          ? formatMbps((() => { const stats = row.channel.node.status?.channels?.[row.channel.listener.id]; return stats?.rx_mbps === undefined || stats?.tx_mbps === undefined ? undefined : stats.rx_mbps + stats.tx_mbps; })())
                           : "—"
                         : !row.channel.node.enabled
                           ? "пауза"
@@ -477,15 +471,15 @@ export default function RoutingTopology({
                             ? metrics.length &&
                               metrics.every(
                                 (o) =>
-                                  o.bytes_in !== undefined &&
-                                  o.bytes_out !== undefined,
+                                  o.rx_mbps !== undefined &&
+                                  o.tx_mbps !== undefined,
                               )
-                              ? formatBytes(
+                              ? formatMbps(
                                   metrics.reduce(
                                     (sum, o) =>
                                       sum +
-                                      (o.bytes_in || 0) +
-                                      (o.bytes_out || 0),
+                                      (o.rx_mbps || 0) +
+                                      (o.tx_mbps || 0),
                                     0,
                                   ),
                                 )
@@ -508,7 +502,7 @@ export default function RoutingTopology({
         </span>
         <span>
           {mode === "Трафик"
-            ? "Приём + отдача с момента запуска ноды. L7-цели измеряются на исходящем соединении; для метрик целей нужна нода v0.2.0."
+            ? "Средняя скорость между опросами ноды: приём + отдача, Мбит/с."
             : mode === "Онлайн"
               ? "Активные соединения пулов, не уникальные пользователи. Канал показывает все соединения ноды."
               : "Нажмите на домен, чтобы изменить маршруты и цели."}

@@ -287,6 +287,7 @@ async def sync_node(node, force=False):
                 result = await client.get('/v1/status')
                 result.raise_for_status()
                 status.update(result.json(), online=True)
+                add_rates(status, previous, time.monotonic())
                 try:
                     config = compile_config(node)
                     require_node_features(config, status.get('version', '0.0.0'))
@@ -457,7 +458,9 @@ def state():
     nodes = []
     for n in all_objects('nodes'):
         n['api_key'] = ''
-        n['status'] = statuses.get(n['id'], {})
+        n['status'] = {k: v for k, v in statuses.get(n['id'], {}).items() if not k.startswith('_')}
+        if n.get('core_id'):
+            n['status']['channels'] = channel_rates(n, Core(**find('cores', n['core_id'])))
         nodes.append(n)
     disk = psutil.disk_usage(str(ROOT))
     mem = psutil.virtual_memory()
@@ -835,6 +838,36 @@ def migrate_route_visibility():
         DB.execute('INSERT INTO schema_migrations VALUES(?)', ('route-visibility-v1',))
 
 
+def add_rates(status, previous, now):
+    status['_sample_ts'] = now
+    elapsed = now - previous.get('_sample_ts', now)
+    if elapsed <= 0 or not previous.get('online') or status.get('uptime', 0) < previous.get('uptime', 0):
+        return
+    for current, old in [(status, previous)] + [(value, previous.get('targets', {}).get(key, {})) for key, value in status.get('targets', {}).items()]:
+        for field, rate in [('bytes_in', 'rx_mbps'), ('bytes_out', 'tx_mbps')]:
+            if field in current and field in old:
+                current[rate] = max(0, current[field] - old[field]) * 8 / elapsed / 1_000_000
+
+
+def channel_rates(node, core, grants=None):
+    result = {}
+    for listener in core.listeners:
+        if grants is not None and listener.id not in grants:
+            continue
+        delegated = scoped_listener(listener, grants[listener.id]) if grants is not None else listener
+        own_ids = {r.backend_id for r in delegated.routes}
+        outside = {r.backend_id for l in core.listeners for r in l.routes if l.id != listener.id or r not in delegated.routes}
+        targets = [t for t in statuses.get(node['id'], {}).get('targets', {}).values() if t.get('backend_id') in own_ids]
+        expected = sum(len(find('backends', identity)['targets']) for identity in own_ids)
+        metrics = {}
+        if len(targets) == expected and not own_ids.intersection(outside):
+            for field in ['rx_mbps', 'tx_mbps']:
+                if all(field in t for t in targets):
+                    metrics[field] = sum(t[field] for t in targets)
+        result[listener.id] = metrics
+    return result
+
+
 def tenant_node_status(node, core, listener_ids, user_id):
     raw = statuses.get(node['id'], {})
     grants = {g['listener_id']: g for g in accounts.grants(user_id, node_id=node['id'])}
@@ -853,17 +886,18 @@ def tenant_node_status(node, core, listener_ids, user_id):
             continue
         fields = ['backend_id', 'target_id', 'address', 'healthy', 'probed', 'ping_ms']
         if target['backend_id'] not in outside_ids:
-            fields += ['active', 'total', 'bytes_in', 'bytes_out', 'load', 'load_valid']
+            fields += ['active', 'total', 'bytes_in', 'bytes_out', 'load', 'load_valid', 'rx_mbps', 'tx_mbps']
         status['targets'][key] = {k: target[k] for k in fields if k in target}
     expected = sum(len(find('backends', identity)['targets']) for identity in own_ids)
     targets = list(status['targets'].values())
     if not expected:
-        status.update(active=0, total=0, bytes_in=0, bytes_out=0)
+        status.update(active=0, total=0, bytes_in=0, bytes_out=0, rx_mbps=0, tx_mbps=0)
     elif len(targets) == expected:
-        for field in ['active', 'total', 'bytes_in', 'bytes_out']:
+        for field in ['active', 'total', 'bytes_in', 'bytes_out', 'rx_mbps', 'tx_mbps']:
             if all(field in t for t in targets):
                 status[field] = sum(t[field] for t in targets)
     status['listeners'] = len(listener_ids)
+    status['channels'] = channel_rates(node, core, {key: grant for key, grant in grants.items() if key in listener_ids})
     return status
 
 

@@ -1,5 +1,12 @@
 import { test, expect } from "@playwright/test";
-import { aggregateSamples } from "../src/metrics";
+import { aggregateSamples, formatByteRate, formatMbps } from "../src/metrics";
+
+test("traffic rates use decimal megabits per second", () => {
+  expect(formatByteRate(1_000_000)).toBe("8,00 Мбит/с");
+  expect(formatByteRate(125_000)).toBe("1,00 Мбит/с");
+  expect(formatMbps(undefined)).toBe("—");
+  expect(formatMbps(0)).toBe("0,00 Мбит/с");
+});
 
 test("one-second sampling does not multiply connections or traffic rates", () => {
   const points = aggregateSamples(

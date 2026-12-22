@@ -1,4 +1,10 @@
 import type { Sample } from "./types";
+export function formatMbps(value?: number): string {
+  if (value === undefined || !Number.isFinite(value)) return "—";
+  if (value > 0 && value < 0.001) return "<0,001 Мбит/с";
+  return Math.max(0, value).toLocaleString("ru", { minimumFractionDigits: 2, maximumFractionDigits: 3 }) + " Мбит/с";
+}
+export const formatByteRate = (bytes: number) => formatMbps(bytes * 8 / 1_000_000);
 type Point = { ts: number; incoming: number; outgoing: number; active: number };
 
 export function aggregateSamples(samples: Sample[]): Point[] {

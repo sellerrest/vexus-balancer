@@ -35,7 +35,7 @@ import {
 } from "lucide-react";
 import type { Core, Listener, Node, Sample, State, Status } from "./types";
 import "./style.css";
-import { aggregateSamples } from "./metrics";
+import { aggregateSamples, formatMbps, formatByteRate } from "./metrics";
 import RoutingTopology from "./RoutingTopology";
 import DomainRulesEditor from "./DomainRulesEditor";
 import { domainLabel, type Channel } from "./topology";
@@ -228,7 +228,7 @@ function Chart({
       <div className="chart-scale">
         {[1, 0.5, 0].map((n) => (
           <span key={n}>
-            {metric === "active" ? Math.ceil(max * n) : bytes(max * n) + "/s"}
+            {metric === "active" ? Math.ceil(max * n) : formatByteRate(max * n)}
           </span>
         ))}
       </div>
@@ -298,10 +298,9 @@ function Chart({
           {new Date(selected.ts * 1000).toLocaleTimeString("ru")}:{" "}
           {metric === "active"
             ? selected.active
-            : bytes(selected.incoming) +
+            : formatByteRate(selected.incoming) +
               " / " +
-              bytes(selected.outgoing) +
-              "/s"}
+              formatByteRate(selected.outgoing)}
         </div>
       )}
       <div className="chart-times">
@@ -800,6 +799,10 @@ function App() {
   const total = s.nodes.reduce((v, n) => v + (n.status?.total || 0), 0);
   const incoming = s.nodes.reduce((v, n) => v + (n.status?.bytes_in || 0), 0);
   const outgoing = s.nodes.reduce((v, n) => v + (n.status?.bytes_out || 0), 0);
+  const liveNodes = s.nodes.filter((n) => n.enabled && n.status?.online);
+  const ratesKnown = liveNodes.every((n) => n.status?.rx_mbps !== undefined && n.status?.tx_mbps !== undefined);
+  const rxMbps = ratesKnown ? liveNodes.reduce((v, n) => v + n.status!.rx_mbps!, 0) : undefined;
+  const txMbps = ratesKnown ? liveNodes.reduce((v, n) => v + n.status!.tx_mbps!, 0) : undefined;
   const listeners = s.nodes.reduce(
     (v, n) =>
       v + (s.cores.find((c) => c.id === n.core_id)?.listeners.length || 0),
@@ -1072,18 +1075,18 @@ function App() {
                   />
                   <Metric
                     icon={Waves}
-                    label="Общий трафик"
-                    value={metricsKnown ? bytes(incoming + outgoing) : "—"}
+                    label="Скорость трафика"
+                    value={formatMbps(rxMbps === undefined || txMbps === undefined ? undefined : rxMbps + txMbps)}
                     footer={
-                      metricsKnown ? (
+                      ratesKnown ? (
                         <>
                           <span className="green-text">
                             <ArrowDown size={12} />
-                            {bytes(incoming)}
+                            {formatMbps(rxMbps)}
                           </span>
                           <span className="blue-text">
                             <ArrowUp size={12} />
-                            {bytes(outgoing)}
+                            {formatMbps(txMbps)}
                           </span>
                         </>
                       ) : (
@@ -1126,7 +1129,7 @@ function App() {
                           <Activity size={17} />
                           {owner ? "Трафик узлов" : "Трафик моих каналов"}
                         </h2>
-                        <p>Скорость передачи данных, байт/сек</p>
+                        <p>Скорость передачи данных, Мбит/с</p>
                       </div>
                       <div className="chart-controls">
                         <span className="legend">
@@ -1151,7 +1154,7 @@ function App() {
                       <span>
                         <Clock3 size={12} /> Обновление каждые 5 секунд
                       </span>
-                      <span>Данные с момента запуска нод</span>
+                      <span>Объём с момента запуска: {bytes(incoming + outgoing)}</span>
                     </div>
                   </section>
                   {owner && s.system && (
@@ -1767,7 +1770,7 @@ function NodeTable({
             <th>Состояние</th>
             <th>Каналы</th>
             <th>Соединения</th>
-            <th>Трафик</th>
+            <th>Скорость трафика</th>
             <th>Опрос</th>
             <th />
           </tr>
@@ -1851,22 +1854,16 @@ function NodeTable({
                 </td>
                 <td>
                   <strong className="tabular">
-                    {n.status?.bytes_in === undefined ||
-                    n.status?.bytes_out === undefined
-                      ? "—"
-                      : bytes(
-                          (n.status?.bytes_in || 0) +
-                            (n.status?.bytes_out || 0),
-                        )}
+                    {formatMbps(n.status?.rx_mbps === undefined || n.status?.tx_mbps === undefined ? undefined : n.status.rx_mbps + n.status.tx_mbps)}
                   </strong>
                   {n.status?.bytes_in !== undefined &&
                     n.status?.bytes_out !== undefined && (
                       <small>
                         <span className="green-text">
-                          ↓ {bytes(n.status?.bytes_in)}
+                          ↓ {formatMbps(n.status?.rx_mbps)}
                         </span>{" "}
                         <span className="blue-text">
-                          ↑ {bytes(n.status?.bytes_out)}
+                          ↑ {formatMbps(n.status?.tx_mbps)}
                         </span>
                       </small>
                     )}

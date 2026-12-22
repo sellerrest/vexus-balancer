@@ -38,6 +38,8 @@ export type Listener = {
 };
 export type Core = { id: string; name: string; listeners: Listener[] };
 export type TargetStatus = {
+  rx_mbps?: number;
+  tx_mbps?: number;
   bytes_in?: number;
   bytes_out?: number;
   backend_id: string;
@@ -52,6 +54,9 @@ export type TargetStatus = {
   load_valid: boolean;
 };
 export type Status = {
+  rx_mbps?: number;
+  tx_mbps?: number;
+  channels?: Record<string, { rx_mbps?: number; tx_mbps?: number }>;
   online?: boolean;
   checked_at?: number;
   error?: string;
